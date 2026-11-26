@@ -9,7 +9,7 @@
 |---|---|---|---|
 | `database` | `FEATURE_TRACKER_DATABASE` | `DATABASE_PATH` | `data/feature_tracker.db` |
 | `release_note_root` | `FEATURE_TRACKER_RELEASE_NOTES` | `RELEASE_NOTE_ROOT` | 无（不注册来源目录） |
-| `product_config_database` | `PRODUCT_CONFIG_DATABASE` | `PRODUCT_CONFIG_DATABASE` | iCloud 下的配置系统主库 |
+| `product_config_database` | `PRODUCT_CONFIG_DATABASE` | `PRODUCT_CONFIG_DATABASE` | 本地配置系统主库 |
 | `workbench.home` | —（仅配置文件） | `WORKBENCH_HOME` | `true` |
 | `controlled_materials_root` | `CONTROLLED_MATERIALS_ROOT` | `CONTROLLED_MATERIALS_ROOT` | 无（未配置即如实标未配置） |
 | `controlled_extraction_roots` | — | `CONTROLLED_EXTRACTION_ROOTS` | []（只读已登记的独立抽取源） |
@@ -70,11 +70,7 @@ KNOWN_KEYS = (
 WORKBENCH_KEYS = (WORKBENCH_HOME_KEY,)
 
 DEFAULT_DATABASE = PROJECT_ROOT / "data" / "feature_tracker.db"
-DEFAULT_PRODUCT_CONFIG_DATABASE = (
-    Path.home()
-    / "Library/Mobile Documents/com~apple~CloudDocs/Documents/项目"
-    / "产品配置管理系统/backend/product_config.db"
-)
+DEFAULT_PRODUCT_CONFIG_DATABASE = PROJECT_ROOT / "product_config.db"
 
 
 class ConfigurationError(Exception):
