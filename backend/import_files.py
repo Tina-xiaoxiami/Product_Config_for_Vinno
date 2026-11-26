@@ -4,7 +4,7 @@
 """
 import asyncio
 import sys
-sys.path.insert(0, '/Users/xiami/Documents/项目/产品配置管理系统/backend')
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import aiohttp
 import aiofiles

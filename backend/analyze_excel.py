@@ -4,7 +4,8 @@
 """
 import asyncio
 import sys
-sys.path.insert(0, '/Users/xiami/Documents/项目/产品配置管理系统/backend')
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import openpyxl
 from openpyxl.utils import get_column_letter
@@ -89,7 +90,7 @@ def analyze_excel_structure(filepath):
 if __name__ == "__main__":
     # 检查上传目录中的Excel文件
     import os
-    upload_dir = "/Users/xiami/Documents/项目/产品配置管理系统/backend/uploads"
+    upload_dir = Path(__file__).resolve().parent / "uploads"
     if os.path.exists(upload_dir):
         for filename in os.listdir(upload_dir):
             if filename.endswith(('.xlsx', '.xls')):

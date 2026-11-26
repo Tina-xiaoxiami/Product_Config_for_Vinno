@@ -4,7 +4,8 @@
 """
 import asyncio
 import sys
-sys.path.insert(0, '/Users/xiami/Documents/项目/产品配置管理系统/backend')
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from sqlalchemy import select, delete
 from app.database import async_session
