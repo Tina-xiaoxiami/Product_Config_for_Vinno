@@ -15,7 +15,7 @@ import sqlite3
 #: 所有登记 / 迁移路径都必须由它派生——曾经三处各自硬编码该路径、其中两处漏掉
 #: " Vault"，把登记写进了迁移时误建的旁支目录（见 knowledge_documents id=19/21）。
 CONTROLLED_MATERIALS_ROOT = (
-    Path.home() / "Documents" / "Obsidian Vault" / "产品配置管理系统" / "受控材料"
+    Path.home() / "Projects" / "项目资料" / "Obsidian Vault" / "产品配置管理系统" / "受控材料"
 )
 
 CONTROLLED_PRODUCT_DIRECTORIES = {

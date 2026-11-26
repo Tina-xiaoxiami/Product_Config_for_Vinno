@@ -14,6 +14,8 @@ import re
 import unicodedata
 from pathlib import Path
 
+from app.services.controlled_material_import import CONTROLLED_MATERIALS_ROOT
+
 
 def _model_key(name):
     # Same strict spelling rules as wp.configdb.strict_model_name: keep edition
@@ -115,7 +117,7 @@ def _clean_combinations(combinations, group_names):
 
 
 def subseries_path():
-    vault = Path(os.environ.get('WP_VAULT', '~/Documents/Obsidian Vault/产品配置管理系统')).expanduser()
+    vault = Path(os.environ.get('WP_VAULT', str(CONTROLLED_MATERIALS_ROOT.parent))).expanduser()
     return Path(os.environ.get('WHITEPAPER_SUBSERIES_FILE', str(vault / '白皮书工作区/子系列.json'))).expanduser().resolve()
 
 

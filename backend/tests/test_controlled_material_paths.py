@@ -31,7 +31,7 @@ def test_canonical_root_points_at_the_real_vault() -> None:
     assert CONTROLLED_MATERIALS_ROOT.name == "受控材料"
     assert "Obsidian Vault" in CONTROLLED_MATERIALS_ROOT.parts
     assert CONTROLLED_MATERIALS_ROOT == (
-        Path.home() / "Documents" / "Obsidian Vault" / "产品配置管理系统" / "受控材料"
+        Path.home() / "Projects" / "项目资料" / "Obsidian Vault" / "产品配置管理系统" / "受控材料"
     )
 
 
