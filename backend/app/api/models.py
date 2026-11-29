@@ -64,7 +64,9 @@ async def _registration_mappings_by_product_model(
 
 
 def _model_response(model: ProductModel, mappings: list[dict], identity: dict | None = None) -> dict:
+    from app.services.competitor_bridge import comparison_series_name
     item = ProductModelResponse.model_validate(model).model_dump()
+    item['comparison_series'] = comparison_series_name(model.name)
     item["registration_packages"] = mappings
     item.update(identity or {})
     return item

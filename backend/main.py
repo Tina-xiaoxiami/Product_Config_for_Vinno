@@ -15,6 +15,7 @@ from app.api import knowledge_document_answer
 from app.api import feature_import
 from app.api import feature_standards
 from app.api import release
+from app.api import competitor_bridge
 from app.api import registration
 from app.api import measurements, measurement_workspace
 
@@ -55,6 +56,7 @@ app.include_router(probe_workspace.router, prefix="/api/probes/workspaces", tags
 app.include_router(probe_config.router, prefix="/api/probes/config", tags=["探头配置"])
 app.include_router(probe_import.router, prefix="/api/probes", tags=["探头导入"])
 app.include_router(knowledge.router, prefix="/api/knowledge", tags=["产品知识库"])
+app.include_router(competitor_bridge.router, prefix="/api/competitor-bridge", tags=["竞品只读接口"])
 app.include_router(knowledge_release_history.router, prefix="/api/knowledge")
 app.include_router(knowledge_parameters.router, prefix="/api/knowledge")
 app.include_router(knowledge_document_answer.router, prefix="/api/knowledge")

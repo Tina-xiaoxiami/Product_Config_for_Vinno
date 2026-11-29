@@ -1,0 +1,106 @@
+"""Read-only series comparison uses frozen evidence, never live configuration."""
+import json
+import pytest
+from sqlalchemy import text
+from test_knowledge_parameters import client_for
+
+@pytest.mark.asyncio
+async def test_series_union_keeps_optional_and_domestic_provenance(tmp_path, monkeypatch):
+    from app.services.competitor_bridge import series_comparison
+    async with client_for(tmp_path) as (_, factory):
+        async with factory() as db:
+            await db.execute(text("UPDATE product_models SET name='VINNO 10' WHERE id IN (1,3)"))
+            await db.execute(text("UPDATE product_models SET name='VINNO 9' WHERE id=2"))
+            source = {'models':[{'id':1,'name':'VINNO 10'},{'id':2,'name':'VINNO 9'}], 'items':[
+                {'id':10,'ipn':'1000101','zh_desc':'功能甲','values':{'1':{'selection_config':'X'},'2':{'selection_config':'O'}}},
+                {'id':11,'ipn':'1000102','zh_desc':'仅其他产品','values':{'2':{'selection_config':'X'}}}]}
+            await db.execute(text('UPDATE config_versions SET snapshot_data=:s WHERE id=1'),{'s':json.dumps(source)})
+            overseas={'models':[{'id':3,'name':'VINNO 10'}],'items':[
+                {'id':10,'ipn':'1000101','zh_desc':'功能甲','values':{'3':{'selection_config':'O'}}},
+                {'id':12,'ipn':'1000103','zh_desc':'海外独有','values':{'3':{'selection_config':'O'}}},
+                {'id':13,'ipn':'1000104','zh_desc':'禁止','values':{'3':{'selection_config':'#','current_config':'X'}}}]}
+            await db.execute(text("INSERT INTO config_versions(id,series_id,version_number,snapshot_data) VALUES (2,2,'1.14.80',:s)"),{'s':json.dumps(overseas)})
+            await db.commit()
+            monkeypatch.setattr('app.services.competitor_bridge.get_subseries_editor',lambda m,p:{'groups':[
+                {'name':'V10系-国内','model_ids':[1,2],'missing_models':[]},
+                {'name':'V10系-海外CE','model_ids':[3],'missing_models':[]},
+                {'name':'其他分组','model_ids':[],'missing_models':['不相关旧机型']}]})
+            before=(await db.execute(text('SELECT snapshot_data FROM config_versions ORDER BY id'))).scalars().all()
+            result=await series_comparison(db,'VINNO 10','http://localhost:3006')
+            assert result['series']=='VINNO 10'
+            rows={r['field']:r for r in result['rows']}
+            assert set(rows)=={'ipn:1000101','ipn:1000103'}
+            assert rows['ipn:1000101']['value']=='标配 / 选配'
+            assert 'VINNO 10' in rows['ipn:1000101']['configuration']
+            assert rows['ipn:1000101']['selection']=='标配 / 选配'
+            assert [s['selection'] for s in rows['ipn:1000101']['selections']]==['X','O']
+            assert rows['ipn:1000103']['value']=='选配'
+            assert 'current_config' not in json.dumps(result)
+            assert (await db.execute(text('SELECT snapshot_data FROM config_versions ORDER BY id'))).scalars().all()==before
+
+@pytest.mark.asyncio
+async def test_unknown_identity_does_not_fall_back_to_prefix(tmp_path):
+    from app.services.competitor_bridge import series_comparison, BridgeNotFound
+    async with client_for(tmp_path) as (_,factory):
+        async with factory() as db:
+            with pytest.raises(BridgeNotFound):await series_comparison(db,'VINNO 60','http://localhost:3006')
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('corrupt', [False, True])
+async def test_real_original_is_verified_or_rejected_without_losing_configuration(tmp_path, corrupt):
+    import hashlib
+    from reportlab.pdfgen.canvas import Canvas
+    from app.models.knowledge import KnowledgeDocument, KnowledgeDocumentExtraction, KnowledgeDocumentChunk
+    from app.services.competitor_bridge import series_comparison
+    path=tmp_path/'manual.pdf';canvas=Canvas(str(path));canvas.drawString(20,700,'Feature Alpha');canvas.save()
+    sha=hashlib.sha256(path.read_bytes()).hexdigest()
+    async with client_for(tmp_path) as (_,factory):
+        async with factory() as db:
+            raw=json.loads((await db.execute(text('SELECT snapshot_data FROM config_versions WHERE id=1'))).scalar_one())
+            raw['items'][0]['zh_desc']='中文功能名'
+            raw['items'][0]['en_desc']='Feature Alpha'
+            await db.execute(text('UPDATE config_versions SET snapshot_data=:s WHERE id=1'),{'s':json.dumps(raw)})
+            db.add(KnowledgeDocument(id=1,document_type='whitepaper',title='Old manual',file_name='manual.pdf',file_path=str(path),sha256=sha,source_status='active',product_series='VINNO 6',market='domestic',version='1.14.70'))
+            await db.flush()
+            db.add(KnowledgeDocumentExtraction(document_id=1,status='completed',source_sha256=sha,extractor_version='test'))
+            db.add(KnowledgeDocumentChunk(document_id=1,chunk_index=0,page_number=1,source_ref='Page 1',content='Feature Alpha',normalized_content='featurealpha',content_hash=hashlib.sha256(b'Feature Alpha').hexdigest()))
+            await db.commit()
+            if corrupt:path.write_bytes(b'changed original')
+            result=await series_comparison(db,'VINNO 6','http://localhost:3006')
+            row=next(r for r in result['rows'] if r['field']=='ipn:1000101')
+            if corrupt:
+                assert '/configuration/' in row['sourceUrl']
+                assert result['issues'] and 'documentEvidence' not in row
+            else:
+                assert row['sourceUrl'].endswith(sha+'#page=1')
+                assert row['documentEvidence']['documentVersion']=='1.14.70'
+                assert row['sourceVersion']=='1.14.70'
+                assert row['selections'][0]['version']=='1.14.80-正式版'
+
+@pytest.mark.asyncio
+async def test_latest_snapshot_only_and_html_source_escapes_original(tmp_path):
+    import httpx
+    from fastapi import FastAPI
+    from app.database import get_db
+    from app.api.competitor_bridge import router
+    async with client_for(tmp_path) as (_,factory):
+        async with factory() as db:
+            raw=json.loads((await db.execute(text('SELECT snapshot_data FROM config_versions WHERE id=1'))).scalar_one())
+            raw['items'][0]['zh_desc']='<script>alert(1)</script>'
+            raw['items'][0]['values']['1']['selection_config']='#'
+            await db.execute(text("INSERT INTO config_versions(id,series_id,version_number,snapshot_data) VALUES (2,1,'1.14.81',:s)"),{'s':json.dumps(raw)})
+            await db.commit()
+        app=FastAPI();app.include_router(router,prefix='/api/competitor-bridge')
+        async def database():
+            async with factory() as db:yield db
+        app.dependency_overrides[get_db]=database
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://test') as client:
+            result=await client.get('/api/competitor-bridge/series',params={'name':'VINNO 6'})
+            assert result.status_code==200
+            assert not any(r['field']=='ipn:1000101' for r in result.json()['rows'])
+            page=await client.get('/api/competitor-bridge/configuration/2',params={'model_id':1,'field':'ipn:1000101'})
+            assert page.status_code==200 and '&lt;script&gt;' in page.text and '<script>' not in page.text
+            assert page.headers['cache-control']=='no-store'
+            assert (await client.post('/api/competitor-bridge/series')).status_code==405
+            assert (await client.get('/api/competitor-bridge/series',params={'name':'unknown'})).status_code==404
+            assert (await client.get('/api/competitor-bridge/configuration/2',params={'model_id':3,'field':'ipn:1000101'})).status_code==404

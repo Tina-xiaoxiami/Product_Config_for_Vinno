@@ -49,10 +49,11 @@
             <span v-else>{{ row[column.key] }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="120" fixed="right" class-name="model-actions">
+        <el-table-column label="操作" width="200" fixed="right" class-name="model-actions">
           <template #default="{ row }">
             <el-button size="small" @click="handleEdit(row)">编辑</el-button>
             <el-button size="small" :type="row.is_enabled === false ? 'success' : 'warning'" :loading="changingModelId === row.id" :disabled="changingModelId !== null" @click="handleToggleEnabled(row)">{{ row.is_enabled === false ? '启用' : '停用' }}</el-button>
+            <CompetitorComparisonLink :model="row" />
           </template>
         </el-table-column>
       </el-table>
@@ -120,6 +121,7 @@ import { useRoute, useRouter } from 'vue-router'
 import SubseriesEditor from '../components/SubseriesEditor.vue'
 import TableColumnSettings from '../components/TableColumnSettings.vue'
 import ModelGroupDisplaySettings from '../components/ModelGroupDisplaySettings.vue'
+import CompetitorComparisonLink from '../components/CompetitorComparisonLink.vue'
 import { orderManagementGroups, rememberGroupSiblingOrder, orderModelCatalog, moveModelToTarget, visibleManagementGroups, loadPersonalList, savePersonalList } from '../utils/modelPersonalLayout'
 import { MODEL_TABLE_COLUMNS, loadColumnLayout, saveColumnLayout, normalizeColumnLayout } from '../utils/tableColumnLayout'
 import { applySharedMemberships, buildManagementGroups, loadCompleteModelCatalog, createGroupEditorRequest } from '../utils/modelManagementGroups'
