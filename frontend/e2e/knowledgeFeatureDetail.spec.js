@@ -46,7 +46,7 @@ test('feature scope, independent snapshot and citation return remain in one view
   await expect(comparison).toHaveAttribute('rel', /\bnoopener\b/)
   // Context routing intercepts the popup's initial request before its page exists.
   await page.context().route('http://127.0.0.1:3007/comparison?*', route => route.fulfill({
-    contentType: 'text/html', body: '<!doctype html><html><body><h1>竞品对比测试页</h1></body></html>'
+    contentType: 'text/html; charset=utf-8', body: '<!doctype html><html><body><h1>竞品对比测试页</h1></body></html>'
   }))
   const [popup] = await Promise.all([page.waitForEvent('popup'), comparison.click()])
   await expect(popup).toHaveURL(comparisonUrl.href)
