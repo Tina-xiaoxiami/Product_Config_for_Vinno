@@ -42,6 +42,7 @@ class ProductModelRegistrationPackage(BaseModel):
 
 
 class ProductModelResponse(ProductModelBase):
+    comparison_series: str = ''
     is_enabled: bool = True
     sub_series: List[str] = Field(default_factory=list)
     id: int
