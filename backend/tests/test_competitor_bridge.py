@@ -31,6 +31,8 @@ async def test_series_union_keeps_optional_and_domestic_provenance(tmp_path, mon
             rows={r['field']:r for r in result['rows']}
             assert set(rows)=={'ipn:1000101','ipn:1000103'}
             assert rows['ipn:1000101']['value']=='标配 / 选配'
+            assert 'VINNO 10' in rows['ipn:1000101']['configuration']
+            assert rows['ipn:1000101']['selection']=='标配 / 选配'
             assert [s['selection'] for s in rows['ipn:1000101']['selections']]==['X','O']
             assert rows['ipn:1000103']['value']=='选配'
             assert 'current_config' not in json.dumps(result)
@@ -55,7 +57,8 @@ async def test_real_original_is_verified_or_rejected_without_losing_configuratio
     async with client_for(tmp_path) as (_,factory):
         async with factory() as db:
             raw=json.loads((await db.execute(text('SELECT snapshot_data FROM config_versions WHERE id=1'))).scalar_one())
-            raw['items'][0]['zh_desc']='Feature Alpha'
+            raw['items'][0]['zh_desc']='中文功能名'
+            raw['items'][0]['en_desc']='Feature Alpha'
             await db.execute(text('UPDATE config_versions SET snapshot_data=:s WHERE id=1'),{'s':json.dumps(raw)})
             db.add(KnowledgeDocument(id=1,document_type='whitepaper',title='Old manual',file_name='manual.pdf',file_path=str(path),sha256=sha,source_status='active',product_series='VINNO 6',market='domestic',version='1.14.70'))
             await db.flush()
@@ -71,6 +74,7 @@ async def test_real_original_is_verified_or_rejected_without_losing_configuratio
             else:
                 assert row['sourceUrl'].endswith(sha+'#page=1')
                 assert row['documentEvidence']['documentVersion']=='1.14.70'
+                assert row['sourceVersion']=='1.14.70'
                 assert row['selections'][0]['version']=='1.14.80-正式版'
 
 @pytest.mark.asyncio

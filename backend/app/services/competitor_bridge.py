@@ -77,7 +77,7 @@ async def _document_references(db, rows, members, origin, issues):
         issues.append('说明资料片段达到1000条上限，未命中项仍保留冻结配置出处')
     checked = {}
     for row in rows:
-        terms = [row['label']] if len(row['label'].strip()) >= 4 else []
+        terms = [name for name in row['_source_names'] if len(name.strip()) >= 4]
         if not terms:
             continue
         for chunk in chunks:
@@ -98,6 +98,7 @@ async def _document_references(db, rows, members, origin, issues):
                 continue
             evidence_url = f"{origin}/api/knowledge/documents/{chunk['document_id']}/evidence?" + urlencode({'version_id':chunk['sha256'], 'chunk_id':chunk['chunk_id']})
             row['sourceUrl'] = origin + evidence['preview_url'] if evidence.get('page') else evidence_url
+            row['sourceVersion'] = chunk['version']
             row['sourceLabel'] = f"{chunk['title']} · {evidence['source_ref']}（说明资料{chunk['version']}；配置版本见各机型）"
             row['documentEvidence'] = {'url':evidence_url, 'documentVersion':chunk['version'],
                                        'model':chunk['product_series'], 'sourceRef':evidence['source_ref']}
@@ -128,7 +129,10 @@ async def series_comparison(db, name: str, origin: str) -> dict:
                 continue
             field = _field(key)
             label = str(item.get('zh_desc') or item.get('en_desc') or item.get('ipn') or field)
-            row = grouped.setdefault(field, {'field':field, 'label':label, 'value':'', 'selections':[]})
+            row = grouped.setdefault(field, {'field':field, 'label':label, 'value':'', 'selections':[], '_source_names':[]})
+            for original_name in (item.get('zh_desc'), item.get('en_desc')):
+                if original_name and original_name not in row['_source_names']:
+                    row['_source_names'].append(original_name)
             source_url = f'{origin}/api/competitor-bridge/configuration/{metadata["id"]}?' + urlencode({'model_id':model.id, 'field':field})
             row['selections'].append({'modelId':model.id, 'model':model.name, 'seriesId':model.series_id,
                 'market':series_market(parents[model.series_id]),
@@ -138,9 +142,14 @@ async def series_comparison(db, name: str, origin: str) -> dict:
     for row in rows:
         selections = row['selections']
         row['value'] = ' / '.join(dict.fromkeys(s['label'] for s in selections))
+        row['selection'] = row['value']
+        row['sourceVersion'] = ' / '.join(dict.fromkeys(s['version'] for s in selections))
+        row['configuration'] = '；'.join(f"{s['model']}（{s['market'] or '市场待核'}） {s['version']} {s['label']}" for s in selections)
         row['sourceUrl'] = row['configurationSourceUrl'] = selections[0]['sourceUrl']
         row['sourceLabel'] = '；'.join(dict.fromkeys(f"{s['model']} · {s['version']} · {s['label']}" for s in selections))
     await _document_references(db, rows, members, origin, issues)
+    for row in rows:
+        row.pop('_source_names')
     return {'series':name, 'rows':rows, 'aggregation':'union_of_published_supported_configurations',
             'scopeNote':'系列能力全集；标选配可能因机型不同，不等同于所有机型均标配。说明资料与配置版本分别保留。',
             'models':[{'id':m.id, 'name':m.name, 'seriesId':m.series_id} for m in members],
