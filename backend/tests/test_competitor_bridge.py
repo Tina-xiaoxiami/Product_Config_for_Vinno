@@ -52,7 +52,14 @@ async def test_real_original_is_verified_or_rejected_without_losing_configuratio
     from reportlab.pdfgen.canvas import Canvas
     from app.models.knowledge import KnowledgeDocument, KnowledgeDocumentExtraction, KnowledgeDocumentChunk
     from app.services.competitor_bridge import series_comparison
-    path=tmp_path/'manual.pdf';canvas=Canvas(str(path));canvas.drawString(20,700,'Feature Alpha');canvas.save()
+    content = ('5.1 Other Feature\n• Mentions Feature Alpha in passing.\n'
+               '5.2 Feature Alpha\n• Captures spectral envelopes\n  and measures automatically.\n'
+               '5.3 Adjacent Feature\n• Adjacent details only.')
+    path = tmp_path / 'manual.pdf'
+    canvas = Canvas(str(path))
+    for index, line in enumerate(content.splitlines()):
+        canvas.drawString(20, 700 - index * 15, line)
+    canvas.save()
     sha=hashlib.sha256(path.read_bytes()).hexdigest()
     async with client_for(tmp_path) as (_,factory):
         async with factory() as db:
@@ -63,7 +70,7 @@ async def test_real_original_is_verified_or_rejected_without_losing_configuratio
             db.add(KnowledgeDocument(id=1,document_type='whitepaper',title='Old manual',file_name='manual.pdf',file_path=str(path),sha256=sha,source_status='active',product_series='VINNO 6',market='domestic',version='1.14.70'))
             await db.flush()
             db.add(KnowledgeDocumentExtraction(document_id=1,status='completed',source_sha256=sha,extractor_version='test'))
-            db.add(KnowledgeDocumentChunk(document_id=1,chunk_index=0,page_number=1,source_ref='Page 1',content='Feature Alpha',normalized_content='featurealpha',content_hash=hashlib.sha256(b'Feature Alpha').hexdigest()))
+            db.add(KnowledgeDocumentChunk(document_id=1,chunk_index=0,page_number=1,source_ref='Page 1',content=content,normalized_content='featurealpha',content_hash=hashlib.sha256(content.encode()).hexdigest()))
             await db.commit()
             if corrupt:path.write_bytes(b'changed original')
             result=await series_comparison(db,'VINNO 6','http://localhost:3006')
@@ -76,6 +83,8 @@ async def test_real_original_is_verified_or_rejected_without_losing_configuratio
                 assert row['documentEvidence']['documentVersion']=='1.14.70'
                 assert row['sourceVersion']=='1.14.70'
                 assert row['selections'][0]['version']=='1.14.80-正式版'
+                assert row['documentEvidence']['excerpt'] == 'Captures spectral envelopes and measures automatically.'
+                assert row['documentEvidence']['section'] == '5.2 Feature Alpha'
 
 @pytest.mark.asyncio
 async def test_latest_snapshot_only_and_html_source_escapes_original(tmp_path):
