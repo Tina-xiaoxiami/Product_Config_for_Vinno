@@ -1,5 +1,6 @@
 """Read-only comparison projection over shared identities and published snapshots."""
 from html import escape
+import re
 from urllib.parse import urlencode
 
 from sqlalchemy import bindparam, select, text
@@ -30,6 +31,36 @@ def comparison_series_name(name: str) -> str:
 
 def _field(key) -> str:
     return f'{key[0]}:{key[1]}'
+
+
+_SECTION_HEADING = re.compile(r'^\d{1,2}(?:(?:\.\d{1,3})+\.?\s*|[.、]\s+)(?=[A-Za-z\u3400-\u9fff])')
+_BULLET = re.compile(r'^[•●▪\uf06c]\s*')
+
+
+def _reflow(lines: list[str]) -> str:
+    text = '\n'.join(lines)
+    text = re.sub(r'(?<=[\u3400-\u9fff])\n|\n(?=[\u3400-\u9fff])', '', text)
+    return ' '.join(text.split())
+
+
+def _whitepaper_excerpt(text: str, names: list[str]) -> dict[str, str]:
+    """Read only the body under one identifiable numbered heading on the cited page."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    boundaries = [index for index, line in enumerate(lines) if _SECTION_HEADING.match(line)]
+    matches = []
+    for start, end in zip(boundaries, [*boundaries[1:], len(lines)]):
+        block = lines[start:end]
+        bullets = [index for index, line in enumerate(block) if _BULLET.match(line)]
+        if not bullets:
+            continue
+        heading = _reflow(block[:bullets[0]])
+        if not _mentions_feature(heading, names):
+            continue
+        body = '\n'.join(_reflow([_BULLET.sub('', block[first]), *block[first+1:last]])
+                         for first, last in zip(bullets, [*bullets[1:], len(block)]))
+        if body:
+            matches.append({'section': heading, 'excerpt': body if len(body) <= 650 else body[:649] + '…'})
+    return matches[0] if len(matches) == 1 else {}
 
 
 async def _members(db, name):
@@ -65,7 +96,7 @@ async def _document_references(db, rows, members, origin, issues):
     # Descriptive source references are separate from the current configuration.
     # A historical manual is never promoted to the current configuration version.
     names = {m.name for m in members}
-    chunks = (await db.execute(text('''SELECT d.id AS document_id,d.title,d.product_series,
+    chunks = (await db.execute(text('''SELECT d.id AS document_id,d.title,d.product_series,d.document_type,
         d.version,d.sha256,c.id AS chunk_id,c.content,c.section_name
         FROM knowledge_documents d JOIN knowledge_document_extractions e ON e.document_id=d.id
         JOIN knowledge_document_chunks c ON c.document_id=d.id
@@ -83,6 +114,10 @@ async def _document_references(db, rows, members, origin, issues):
         for chunk in chunks:
             if not _mentions_feature((chunk['section_name'] or '') + '\n' + chunk['content'], terms):
                 continue
+            may_have_excerpt = (row['_is_feature'] and chunk['document_type'] == 'whitepaper'
+                                and bool(_whitepaper_excerpt(chunk['content'], terms)))
+            if 'documentEvidence' in row and not may_have_excerpt:
+                continue
             key = (chunk['document_id'], chunk['chunk_id'])
             if key not in checked:
                 if len(checked) >= 24:
@@ -96,13 +131,18 @@ async def _document_references(db, rows, members, origin, issues):
             evidence = checked[key]
             if evidence is None:
                 continue
+            excerpt = _whitepaper_excerpt(evidence['text'], terms) if may_have_excerpt else {}
+            if not excerpt and 'documentEvidence' in row:
+                continue
             evidence_url = f"{origin}/api/knowledge/documents/{chunk['document_id']}/evidence?" + urlencode({'version_id':chunk['sha256'], 'chunk_id':chunk['chunk_id']})
             row['sourceUrl'] = origin + evidence['preview_url'] if evidence.get('page') else evidence_url
             row['sourceVersion'] = chunk['version']
             row['sourceLabel'] = f"{chunk['title']} · {evidence['source_ref']}（说明资料{chunk['version']}；配置版本见各机型）"
             row['documentEvidence'] = {'url':evidence_url, 'documentVersion':chunk['version'],
-                                       'model':chunk['product_series'], 'sourceRef':evidence['source_ref']}
-            break
+                                       'model':chunk['product_series'], 'sourceRef':evidence['source_ref'],
+                                       'page':evidence['page'], **excerpt}
+            if excerpt:
+                break
 
 
 async def series_comparison(db, name: str, origin: str) -> dict:
@@ -129,7 +169,10 @@ async def series_comparison(db, name: str, origin: str) -> dict:
                 continue
             field = _field(key)
             label = str(item.get('zh_desc') or item.get('en_desc') or item.get('ipn') or field)
-            row = grouped.setdefault(field, {'field':field, 'label':label, 'value':'', 'selections':[], '_source_names':[]})
+            is_feature = str(item.get('category') or '').strip().casefold() == 'optional features'
+            row = grouped.setdefault(field, {'field':field, 'label':label, 'value':'', 'selections':[],
+                                             '_source_names':[], '_is_feature':is_feature})
+            row['_is_feature'] = row['_is_feature'] and is_feature
             for original_name in (item.get('zh_desc'), item.get('en_desc')):
                 if original_name and original_name not in row['_source_names']:
                     row['_source_names'].append(original_name)
@@ -150,6 +193,7 @@ async def series_comparison(db, name: str, origin: str) -> dict:
     await _document_references(db, rows, members, origin, issues)
     for row in rows:
         row.pop('_source_names')
+        row.pop('_is_feature')
     return {'series':name, 'rows':rows, 'aggregation':'union_of_published_supported_configurations',
             'scopeNote':'系列能力全集；标选配可能因机型不同，不等同于所有机型均标配。说明资料与配置版本分别保留。',
             'models':[{'id':m.id, 'name':m.name, 'seriesId':m.series_id} for m in members],

@@ -66,6 +66,8 @@ async def test_real_original_is_verified_or_rejected_without_losing_configuratio
             raw=json.loads((await db.execute(text('SELECT snapshot_data FROM config_versions WHERE id=1'))).scalar_one())
             raw['items'][0]['zh_desc']='中文功能名'
             raw['items'][0]['en_desc']='Feature Alpha'
+            raw['items'][0]['category']='Optional Features'
+            raw['items'][1].update(category='Probes', en_desc='Feature Alpha')
             await db.execute(text('UPDATE config_versions SET snapshot_data=:s WHERE id=1'),{'s':json.dumps(raw)})
             db.add(KnowledgeDocument(id=1,document_type='whitepaper',title='Old manual',file_name='manual.pdf',file_path=str(path),sha256=sha,source_status='active',product_series='VINNO 6',market='domestic',version='1.14.70'))
             await db.flush()
@@ -85,6 +87,8 @@ async def test_real_original_is_verified_or_rejected_without_losing_configuratio
                 assert row['selections'][0]['version']=='1.14.80-正式版'
                 assert row['documentEvidence']['excerpt'] == 'Captures spectral envelopes and measures automatically.'
                 assert row['documentEvidence']['section'] == '5.2 Feature Alpha'
+                probe = next(r for r in result['rows'] if r['field'] == 'ipn:1000102')
+                assert 'excerpt' not in probe['documentEvidence']
 
 @pytest.mark.asyncio
 async def test_latest_snapshot_only_and_html_source_escapes_original(tmp_path):
