@@ -111,10 +111,18 @@ def _office_location(document: dict, data: bytes, chunk: dict, version_id: str) 
 
 
 async def citation_evidence(db, document_id: int, version_id: str, *, page: int | None = None,
-                            chunk_id: int | None = None, quote: str | None = None) -> dict:
+                            chunk_id: int | None = None, quote: str | None = None,
+                            pdf_pages: dict[tuple[int, str], int] | None = None) -> dict:
     if (page is None) == (chunk_id is None):
         raise CitationSourceError(422, '请明确一个页号或正文片段位置')
-    document, data = await verified_original(db, document_id, version_id)
+    # A caller checking several chunks in one read transaction can reuse the
+    # original's hash verification and page count for this exact PDF version.
+    key = (document_id, version_id)
+    if pdf_pages is not None and key in pdf_pages:
+        document = await _registered_original(db, document_id, version_id)
+        data = b''
+    else:
+        document, data = await verified_original(db, document_id, version_id)
     suffix = Path(document['file_name']).suffix.casefold()
     if suffix == '.xls':
         raise CitationSourceError(422, '旧XLS结构定位尚未支持；未按XLSX处理')
@@ -137,8 +145,14 @@ async def citation_evidence(db, document_id: int, version_id: str, *, page: int 
     if any(hashlib.sha256(row['content'].encode()).hexdigest() != row['content_hash'] for row in chunks):
         raise CitationSourceError(409, '正文片段已变化，请重新提取并查询')
     actual_page = chunks[0]['page_number'] if pdf else None
-    if pdf and (type(actual_page) is not int or actual_page < 1 or actual_page > await asyncio.to_thread(_pdf_page_count, data)):
-        raise CitationSourceError(404, '引用PDF页号超出原件范围')
+    if pdf:
+        count = pdf_pages.get(key) if pdf_pages is not None else None
+        if count is None:
+            count = await asyncio.to_thread(_pdf_page_count, data)
+            if pdf_pages is not None:
+                pdf_pages[key] = count
+        if type(actual_page) is not int or not 1 <= actual_page <= count:
+            raise CitationSourceError(404, '引用PDF页号超出原件范围')
     locator = await asyncio.to_thread(_office_location, document, data, dict(chunks[0]), version_id) if office else None
     content = '\n'.join(row['content'] for row in chunks)
     if quote is not None and (len(quote.strip()) < 6 or _normalized(quote) not in _normalized(content)):

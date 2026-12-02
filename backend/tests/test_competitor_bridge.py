@@ -117,3 +117,51 @@ async def test_latest_snapshot_only_and_html_source_escapes_original(tmp_path):
             assert (await client.post('/api/competitor-bridge/series')).status_code==405
             assert (await client.get('/api/competitor-bridge/series',params={'name':'unknown'})).status_code==404
             assert (await client.get('/api/competitor-bridge/configuration/2',params={'model_id':3,'field':'ipn:1000101'})).status_code==404
+
+
+@pytest.mark.asyncio
+async def test_shared_manual_scope_follows_row_model_and_exportable_original(tmp_path):
+    import hashlib
+    from reportlab.pdfgen.canvas import Canvas
+    from app.models.knowledge import KnowledgeDocument, KnowledgeDocumentExtraction, KnowledgeDocumentChunk
+    from app.services.competitor_bridge import series_comparison
+
+    async with client_for(tmp_path) as (_, factory):
+        async with factory() as db:
+            raw = json.loads(await db.scalar(text('SELECT snapshot_data FROM config_versions WHERE id=1')))
+            raw['items'][0].update(zh_desc='穿刺增强', category='Optional Features')
+            await db.execute(text('UPDATE config_versions SET snapshot_data=:s WHERE id=1'), {'s':json.dumps(raw)})
+            pages = ['型号:VINNO 5、VINNO 6\n版本:R2',
+                     '机型:VINNO 5\n穿刺增强通过其他型号的处理流程显示影像。',
+                     '穿刺增强通过光束偏转技术提高显示效果。']
+            path = tmp_path / 'shared.pdf'
+            canvas = Canvas(str(path))
+            for _ in pages:
+                canvas.drawString(20, 700, 'fixture')
+                canvas.showPage()
+            canvas.save()
+            sha = hashlib.sha256(path.read_bytes()).hexdigest()
+            db.add(KnowledgeDocument(id=8, document_type='manual', title='基本用户手册',
+                                     product_series='V family', file_name='shared.pdf', file_path=str(path),
+                                     source_status='active', sha256=sha, market='domestic', version='R2'))
+            await db.flush()
+            db.add(KnowledgeDocumentExtraction(document_id=8,status='completed',source_sha256=sha,extractor_version='test'))
+            for i, content in enumerate(pages):
+                db.add(KnowledgeDocumentChunk(document_id=8,chunk_index=i,page_number=i+1,
+                                              content=content,normalized_content=content,source_ref=f'Page {i+1}',
+                                              content_hash=hashlib.sha256(content.encode()).hexdigest()))
+            await db.commit()
+            async def item(name):
+                result = await series_comparison(db, name, 'http://localhost:3006')
+                return next(row for row in result['rows'] if row['field']=='ipn:1000101')
+            matched = await item('VINNO 6')
+            assert matched['descriptionStatus'] == 'matched'
+            assert matched['documentEvidence']['model'] == 'VINNO 6'
+            assert matched['documentEvidence']['documentType'] == 'manual'
+            assert matched['sourceUrl'].endswith('#page=3')
+            assert matched['documentEvidence']['excerpt'] == pages[2]
+            other = await item('VINNO 6EXP')
+            assert other['descriptionStatus'] == 'not_found' and 'documentEvidence' not in other
+            path.write_bytes(b'changed')
+            failed = await item('VINNO 6')
+            assert failed['descriptionStatus'] == 'unverified' and '/configuration/' in failed['sourceUrl']
