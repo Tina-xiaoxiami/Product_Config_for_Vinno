@@ -2,16 +2,15 @@
 from html import escape
 from urllib.parse import urlencode
 
-from sqlalchemy import bindparam, select, text
+from sqlalchemy import select
 
 from app.models import ProductModel, ProductSeries
 from app.services.config_history import build_snapshot_item_comparison_index
-from app.services.knowledge_feature_detail import _mentions_feature
+from app.services.comparison_documents import attach_descriptions
 from app.services.knowledge_parameters import (
     ParameterError, ParameterNotFound, SELECTION_LABELS, USABLE_SELECTIONS,
     _snapshot, current_snapshot,
 )
-from app.services.knowledge_sources import CitationSourceError, citation_evidence
 from app.services.knowledge_runtime import series_market
 from app.services.whitepaper_subseries import get_subseries_editor
 
@@ -61,50 +60,6 @@ async def _members(db, name):
     return name, candidates, parents
 
 
-async def _document_references(db, rows, members, origin, issues):
-    # Descriptive source references are separate from the current configuration.
-    # A historical manual is never promoted to the current configuration version.
-    names = {m.name for m in members}
-    chunks = (await db.execute(text('''SELECT d.id AS document_id,d.title,d.product_series,
-        d.version,d.sha256,c.id AS chunk_id,c.content,c.section_name
-        FROM knowledge_documents d JOIN knowledge_document_extractions e ON e.document_id=d.id
-        JOIN knowledge_document_chunks c ON c.document_id=d.id
-        WHERE d.source_status='active' AND e.status='completed' AND e.source_sha256=d.sha256
-          AND d.product_series IN :names AND LOWER(d.file_name) LIKE '%.pdf'
-        ORDER BY CASE d.market WHEN 'domestic' THEN 0 ELSE 1 END,d.id DESC,c.chunk_index LIMIT 1000''')
-        .bindparams(bindparam('names', expanding=True)), {'names':sorted(names)})).mappings().all()
-    if len(chunks) == 1000:
-        issues.append('说明资料片段达到1000条上限，未命中项仍保留冻结配置出处')
-    checked = {}
-    for row in rows:
-        terms = [name for name in row['_source_names'] if len(name.strip()) >= 4]
-        if not terms:
-            continue
-        for chunk in chunks:
-            if not _mentions_feature((chunk['section_name'] or '') + '\n' + chunk['content'], terms):
-                continue
-            key = (chunk['document_id'], chunk['chunk_id'])
-            if key not in checked:
-                if len(checked) >= 24:
-                    issues.append('本次原文核验达到24个片段上限，其余项保留冻结配置出处')
-                    break
-                try:
-                    checked[key] = await citation_evidence(db, chunk['document_id'], chunk['sha256'], chunk_id=chunk['chunk_id'])
-                except CitationSourceError as error:
-                    checked[key] = None
-                    issues.append(f"资料{chunk['document_id']}原件核验未通过：{error}")
-            evidence = checked[key]
-            if evidence is None:
-                continue
-            evidence_url = f"{origin}/api/knowledge/documents/{chunk['document_id']}/evidence?" + urlencode({'version_id':chunk['sha256'], 'chunk_id':chunk['chunk_id']})
-            row['sourceUrl'] = origin + evidence['preview_url'] if evidence.get('page') else evidence_url
-            row['sourceVersion'] = chunk['version']
-            row['sourceLabel'] = f"{chunk['title']} · {evidence['source_ref']}（说明资料{chunk['version']}；配置版本见各机型）"
-            row['documentEvidence'] = {'url':evidence_url, 'documentVersion':chunk['version'],
-                                       'model':chunk['product_series'], 'sourceRef':evidence['source_ref']}
-            break
-
-
 async def series_comparison(db, name: str, origin: str) -> dict:
     name, members, parents = await _members(db, name)
     versions: dict = {}
@@ -124,12 +79,14 @@ async def series_comparison(db, name: str, origin: str) -> dict:
             issues.append(f'{model.name}不在当前发布快照{metadata["id"]}中')
             continue
         for key, item in build_snapshot_item_comparison_index(snapshot).items():
+            category = str(item.get('category') or '')
             selection = str(item.get('values', {}).get(str(model.id), {}).get('selection_config') or '').strip()
             if selection not in USABLE_SELECTIONS:
                 continue
             field = _field(key)
             label = str(item.get('zh_desc') or item.get('en_desc') or item.get('ipn') or field)
-            row = grouped.setdefault(field, {'field':field, 'label':label, 'value':'', 'selections':[], '_source_names':[]})
+            row = grouped.setdefault(field, {'field':field, 'label':label, 'value':'', 'selections':[],
+                                             '_source_names':[], '_category':category})
             for original_name in (item.get('zh_desc'), item.get('en_desc')):
                 if original_name and original_name not in row['_source_names']:
                     row['_source_names'].append(original_name)
@@ -147,9 +104,10 @@ async def series_comparison(db, name: str, origin: str) -> dict:
         row['configuration'] = '；'.join(f"{s['model']}（{s['market'] or '市场待核'}） {s['version']} {s['label']}" for s in selections)
         row['sourceUrl'] = row['configurationSourceUrl'] = selections[0]['sourceUrl']
         row['sourceLabel'] = '；'.join(dict.fromkeys(f"{s['model']} · {s['version']} · {s['label']}" for s in selections))
-    await _document_references(db, rows, members, origin, issues)
+    await attach_descriptions(db, rows, members, parents, origin, issues)
     for row in rows:
         row.pop('_source_names')
+        row.pop('_category')
     return {'series':name, 'rows':rows, 'aggregation':'union_of_published_supported_configurations',
             'scopeNote':'系列能力全集；标选配可能因机型不同，不等同于所有机型均标配。说明资料与配置版本分别保留。',
             'models':[{'id':m.id, 'name':m.name, 'seriesId':m.series_id} for m in members],
