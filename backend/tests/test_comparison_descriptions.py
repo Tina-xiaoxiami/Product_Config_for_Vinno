@@ -133,3 +133,10 @@ def test_shared_manual_page_allows_only_listed_models():
     chunks = [{'page_number': 7, 'content': '适用机型：VINNO 5、VINNO 6'},
               {'page_number': 7, 'content': '功能说明'}]
     assert _manual_page_models(chunks, ['VINNO 5', 'VINNO 6', 'VINNO 6PRO'])[7] == ['VINNO 5', 'VINNO 6']
+
+
+
+def test_biplane_probe_preserves_array_labels_and_repeated_parameters():
+    match = description_matcher(['BP4-9'], 'Probes', '1002333', set())
+    result = match('10.3.22 双平面探头 BP4-9\n 金属穿刺架:NG-R019\n线阵部分\n 探头阵元数:128\n凸阵部分\n 探头阵元数:128', 'whitepaper')
+    assert result['excerpt'].splitlines() == ['金属穿刺架:NG-R019', '线阵部分', '探头阵元数:128', '凸阵部分', '探头阵元数:128']

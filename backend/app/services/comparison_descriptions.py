@@ -72,6 +72,8 @@ def _bullet_groups(lines: list[str]) -> list[str]:
     for line in lines:
         if _BULLET.match(line):
             groups.append([_BULLET.sub("", line)])
+        elif line in {'线阵部分', '凸阵部分'}:
+            groups.append([line])
         elif groups:
             groups[-1].append(line)
     return [_reflow(group) for group in groups]
