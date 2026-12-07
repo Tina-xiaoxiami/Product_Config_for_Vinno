@@ -207,22 +207,27 @@
             <el-table-column type="expand" width="36">
               <template #default="{ row }">
                 <div class="qa-expanded-answer" data-testid="qa-answer-full">
-                  <h4>{{ questionDisplayText(row) }}</h4>
-                  <p class="qa-answer-meta">{{ knowledgeScopeLabel(row.scope) }}<span v-if="row.answer && row.answer.review_status !== 'draft'"> · v{{ row.answer.version }} · {{ row.answer.updated_at }}</span><span v-else-if="row.draft || row.answer"> · 草稿</span></p>
-                  <KnowledgeAnswerBody :text="answerDisplayText(queueAnswer(row)) || '此问题尚未填写答案。'" />
-                  <KnowledgeDraftCitations v-if="row.status === 'pending' && row.draft?.source_versions?.length"
-                    :question-id="row.id" :draft-revision="row.draft.revision" :citations="draftSourceCitations(row.draft)" />
-                  <KnowledgeDraftCitations v-else-if="row.answer?.citations?.length && row.answer.review_status === 'draft'"
-                    :question-id="row.id" :version="row.answer.version" :citations="row.answer.citations" />
-                  <div v-if="row.answer?.change_note" class="qa-expanded-note"><strong>已有确认 / 上次变更：</strong>{{ row.answer.change_note }}</div>
-                  <div v-if="row.evidence_review?.latest" class="qa-expanded-note"><strong>最近核对：</strong>{{ row.evidence_review.latest.confirmed_by }} · {{ row.evidence_review.latest.reviewed_at }}<br />{{ row.evidence_review.latest.evidence_reference }}<br />{{ row.evidence_review.latest.note }}</div>
-                  <el-button v-if="row.answer && row.answer.review_status !== 'draft'" size="small" type="primary" @click="openAnswerReview(row)">核对答案与范围</el-button>
+                  <KnowledgeAnswerBody :text="answerDisplayText(queueAnswer(row)) || '此问题尚未填写答案。'" compact>
+                    <template v-if="row.scope || row.draft?.source_versions?.length || row.answer?.citations?.length || queueAnswer(row)?.change_note || row.evidence_review?.latest" #sources>
+                      <div v-if="row.scope" class="qa-expanded-note">{{ knowledgeScopeLabel(row.scope) }}</div>
+                      <KnowledgeDraftCitations v-if="row.status === 'pending' && row.draft?.source_versions?.length"
+                        :question-id="row.id" :draft-revision="row.draft.revision" :citations="draftSourceCitations(row.draft)" />
+                      <KnowledgeDraftCitations v-else-if="row.answer?.citations?.length && row.answer.review_status === 'draft'"
+                        :question-id="row.id" :version="row.answer.version" :citations="row.answer.citations" />
+                      <el-button v-for="citation in row.answer?.review_status !== 'draft' ? row.answer?.citations : []"
+                        :key="citation.id" size="small" link type="primary" @click="openCitation(citation)">
+                        {{ citation.document_title }} {{ citation.source_ref }}
+                      </el-button>
+                      <div v-if="queueAnswer(row)?.change_note" class="qa-expanded-note">{{ queueAnswer(row).change_note }}</div>
+                      <div v-if="row.evidence_review?.latest" class="qa-expanded-note">{{ row.evidence_review.latest.confirmed_by }} · {{ row.evidence_review.latest.reviewed_at }}<br />{{ row.evidence_review.latest.evidence_reference }}<br />{{ row.evidence_review.latest.note }}</div>
+                    </template>
+                  </KnowledgeAnswerBody>
                 </div>
               </template>
             </el-table-column>
             <el-table-column v-for="column in qaVisibleColumns" :key="column.key" :prop="column.key" :label="column.label" :width="column.width" :min-width="30" :fixed="column.fixed ? 'left' : false">
               <template #default="{ row }">
-                <template v-if="column.key === 'answer'"><p data-testid="qa-answer-preview" class="qa-answer-preview">{{ answerPreviewText(queueAnswer(row)) || '尚无答案' }}</p><el-button v-if="row.answer || row.draft" size="small" link type="primary" @click="qaTable?.toggleRowExpansion(row)">全文</el-button></template>
+                <div v-if="column.key === 'answer'" class="qa-answer-cell"><p data-testid="qa-answer-preview" class="qa-answer-preview">{{ answerPreviewText(queueAnswer(row)) || '尚无答案' }}</p><el-button v-if="row.answer || row.draft" size="small" link type="primary" @click="qaTable?.toggleRowExpansion(row)">全文</el-button></div>
                 <el-tag v-else-if="column.key === 'evidence_review'" size="small" :type="row.evidence_review?.status === 'needs_review' ? 'warning' : 'info'" effect="plain">{{ answerReviewLabel(row) }}</el-tag>
                 <span v-else-if="column.key === 'version'">{{ row.answer && row.answer.review_status !== 'draft' ? `v${row.answer.version}` : '—' }}<span v-if="row.draft || row.answer?.review_status === 'draft'"> · 草稿</span></span>
                 <span v-else>{{ column.key === 'question_text' ? queueQuestionText(row) : row[column.key] }}</span>
@@ -873,11 +878,11 @@ onBeforeUnmount(() => { window.removeEventListener('resize', updateQaTableHeight
 .qa-table-toolbar .qa-total { margin-left: auto; white-space: nowrap; }
 .qa-table-area { width: 100%; min-width: 0; overflow: hidden; }
 .qa-answer-preview { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-line; overflow-wrap: anywhere; margin: 0; line-height: 1.55; }
-.qa-expanded-answer { padding: 10px 18px 16px; }
-.qa-expanded-answer h4 { margin: 0 0 7px; font-size: 14px; }
-.qa-expanded-answer pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.65; }
-.qa-answer-meta, .qa-expanded-note, .qa-total { color: #64748b; font-size: 12px; }
-.qa-expanded-note { margin: 8px 0; white-space: pre-wrap; }
+.qa-answer-cell { display: flex; align-items: baseline; gap: 8px; }
+.qa-answer-cell .el-button { flex: none; }
+.qa-expanded-answer { padding: 8px 14px 10px; }
+.qa-expanded-note, .qa-total { color: #64748b; font-size: 12px; }
+.qa-expanded-note { white-space: pre-wrap; }
 .qa-filter-header { display: flex; align-items: center; justify-content: space-between; gap: 2px; }
 .qa-filter-button { width: 24px; height: 24px; padding: 3px; color: #94a3b8; }
 .qa-filter-button.active { color: #2563eb; }

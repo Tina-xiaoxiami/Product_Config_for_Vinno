@@ -194,5 +194,7 @@ test('draft question, answer table and original cited rows stay together when ed
   await page.getByRole('button', { name: '全文', exact: true }).click()
   const details = page.getByTestId('qa-answer-full')
   await expect(details).toContainText('52 分钟')
+  await expect(details.getByText('原表隐藏行', { exact: true })).not.toBeVisible()
+  await details.getByText('依据与备注', { exact: true }).click()
   await expect(details).toContainText('原表隐藏行')
 })
