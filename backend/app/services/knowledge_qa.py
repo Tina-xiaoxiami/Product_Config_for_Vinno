@@ -15,7 +15,7 @@ from app.services.knowledge_scope_migration import has_monotonic_question_ids
 
 from app.services.knowledge_scope import (
     KnowledgeScopeError, KnowledgeScopeUnavailable, document_matches_scope, document_model_identity_unique,
-    a_only_question, compatible_scope_keys, missing_scope_fields, resolve_query_scope, scope_expression, scope_key,
+    a_only_question, compatible_scope_keys, missing_scope_fields, resolve_query_scope, resolve_search_scope, scope_expression, scope_key,
     scope_schema_ready, stored_scope,
 )
 
@@ -211,8 +211,8 @@ async def get_question(session: AsyncSession, question_id: int, *, name_context:
     }
 
 
-async def _published_candidates(session: AsyncSession, query_scope_key: str) -> list[dict]:
-    keys = await compatible_scope_keys(session, stored_scope(query_scope_key))
+async def _published_candidates(session: AsyncSession, query_scope_key: str | None) -> list[dict]:
+    keys = await compatible_scope_keys(session, stored_scope(query_scope_key)) if query_scope_key is not None else None
     reusable_snapshot = ""
     if await drafts._has_table(session, "knowledge_answer_publication_evidence"):
         reusable_snapshot = """
@@ -226,8 +226,7 @@ async def _published_candidates(session: AsyncSession, query_scope_key: str) -> 
                   WHERE COALESCE(json_extract(value,'$.sha256'),'')=''
               )))
         """
-    result = await session.execute(
-        text(
+    statement = text(
             f"""
             SELECT question.id AS question_id,
                    question.scope_key,
@@ -242,7 +241,7 @@ async def _published_candidates(session: AsyncSession, query_scope_key: str) -> 
             LEFT JOIN knowledge_question_phrasings phrasing
               ON phrasing.question_id = question.id
             WHERE ((question.status = 'answered' AND answer.review_status = 'published') {reusable_snapshot})
-              AND question.scope_key IN :scope_keys
+              AND {"question.scope_key IN :scope_keys" if keys is not None else "question.scope_key != ''"}
               AND NOT EXISTS (
                   SELECT 1 FROM knowledge_answer_citations citation
                   JOIN knowledge_documents document ON document.id = citation.document_id
@@ -250,9 +249,10 @@ async def _published_candidates(session: AsyncSession, query_scope_key: str) -> 
               )
             ORDER BY question.id, phrasing.id
             """
-        ).bindparams(bindparam("scope_keys", expanding=True)),
-        {"scope_keys": keys},
     )
+    if keys is not None:
+        statement = statement.bindparams(bindparam("scope_keys", expanding=True))
+    result = await session.execute(statement, {"scope_keys": keys} if keys is not None else {})
     return [dict(row._mapping) for row in result]
 
 
@@ -403,6 +403,36 @@ async def save_answer_draft(
         raise
 
 
+async def search_question_sources(session: AsyncSession, question: str, scope: dict | None) -> dict:
+    from app.services.knowledge_content import find_candidate_evidence
+
+    filters = await resolve_search_scope(session, scope)
+    candidates = await find_candidate_evidence(session, question, search_scope=filters)
+    related = {}
+    if await scope_schema_ready(session):
+        scope_fields = ('country', 'market', 'product_model_id', 'software_version', 'model_name')
+        for row in await _published_candidates(session, None):
+            try:
+                source_scope = stored_scope(row['scope_key'])
+            except KnowledgeScopeError:
+                continue
+            if a_only_question(f"{source_scope['model_name']} {row['question_text']}"):
+                continue
+            if any(filters.get(field) and filters[field] != source_scope[field] for field in scope_fields):
+                continue
+            score = max(question_similarity(question, row['question_text']),
+                        question_similarity(question, row['phrasing_text'] or ''))
+            if score >= SIMILARITY_THRESHOLD:
+                related[row['question_id']] = max(score, related.get(row['question_id'], 0))
+    answers = []
+    for question_id in sorted(related, key=lambda key: (-related[key], key)):
+        item = await get_question(session, question_id)
+        if item and item['answer']:
+            answers.append(item)
+    return {'status': 'search' if candidates or answers else 'needs_clarification', 'scope': filters,
+            'candidates': candidates, 'related_answers': answers}
+
+
 async def ask_question(session: AsyncSession, question_text: str, *, scope: dict | None = None,
                        record_unanswered: bool = True) -> dict:
     cleaned = str(question_text or "").strip()
@@ -411,10 +441,13 @@ async def ask_question(session: AsyncSession, question_text: str, *, scope: dict
         raise KnowledgeQaError("问题内容过短")
     resolved_scope = await resolve_query_scope(session, scope)
     if resolved_scope is None:
-        return {"status": "needs_clarification", "question_id": None,
+        result = {"status": "needs_clarification", "question_id": None,
                 "question": cleaned, "match_type": "none", "similarity": 0.0,
                 "answer": None, "candidates": [], "scope": scope if not record_unanswered else None,
                 "missing_fields": missing_scope_fields(scope)}
+        if not record_unanswered:
+            result.update(await search_question_sources(session, cleaned, scope))
+        return result
     query_scope_key = scope_key(resolved_scope)
 
     name_context = await load_name_context(session)

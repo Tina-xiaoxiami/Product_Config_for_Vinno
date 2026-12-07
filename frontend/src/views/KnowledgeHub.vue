@@ -20,7 +20,7 @@
             </el-select>
             <el-input v-model="qaScope.software_version" size="small" aria-label="查询软件版本" placeholder="软件版本，如 1.14.80" maxlength="80" @input="onQaScopeInput" @change="loadQaQuestions" />
           </div>
-          <p class="qa-scope-note">{{ knowledgeScopePayload(qaScope) ? knowledgeScopeLabel({ ...knowledgeScopePayload(qaScope), model_name: qaModels.find(model => model.id === qaScope.product_model_id)?.name }) : '请明确市场、完整机型和软件版本；历史答案不会自动套用到所选范围。' }}</p>
+          <p class="qa-scope-note">{{ knowledgeScopePayload(qaScope) ? knowledgeScopeLabel({ ...knowledgeScopePayload(qaScope), model_name: qaModels.find(model => model.id === qaScope.product_model_id)?.name }) : '市场、机型和版本可留空。填写的条件用于缩小检索范围。' }}</p>
           <el-alert v-if="qaModelsError" type="error" :closable="false" title="机型目录加载失败，请重试后查询">
             <el-button link @click="loadQaModels">重新加载</el-button>
           </el-alert>
@@ -54,7 +54,7 @@
           <div class="qa-result-heading">
             <div>
               <el-tag :type="['answered', 'configuration'].includes(qaResult.status) ? 'success' : 'warning'" effect="dark">
-                {{ qaResult.status === 'answered' ? '已有确认答案' : qaResult.status === 'configuration' ? '配置、参数及实测' : qaResult.status === 'needs_clarification' ? '请补充查询范围' : '资料查询' }}
+                {{ qaResult.status === 'answered' ? '已有确认答案' : qaResult.status === 'configuration' ? '配置、参数及实测' : '资料查询' }}
               </el-tag>
               <span v-if="qaResult.match_type === 'similar'" class="similarity-note">
                 相似问法匹配 {{ Math.round(qaResult.similarity * 100) }}%
@@ -62,7 +62,7 @@
             </div>
             <span class="qa-question-text">{{ questionDisplayText(qaResult) }}</span>
           </div>
-          <p v-if="qaResult.scope" class="qa-scope-note">识别范围 {{ knowledgeScopeLabel(qaResult.scope) }}</p>
+          <p v-if="qaResult.scope && knowledgeScopeLabel(qaResult.scope)" class="qa-scope-note">筛选范围 {{ knowledgeScopeLabel(qaResult.scope) }}</p>
           <template v-if="qaResult.configuration_answers?.length">
             <KnowledgeConfigurationAnswer v-for="(result, index) in qaResult.configuration_answers"
               :key="result.revision_id || index" :result="result" />
@@ -95,13 +95,21 @@
             </details>
           </template>
           <template v-else-if="qaResult.status === 'needs_clarification'">
-            <p class="qa-pending-text">还需补充 {{ (qaResult.missing_fields || []).map(field => scopeFieldLabels[field]).filter(Boolean).join("、") || "查询范围" }}。可在上方选择后继续。</p>
+            <p class="qa-pending-text">暂无可直接返回的结果。查询具体配置时可补充 {{ (qaResult.missing_fields || []).map(field => scopeFieldLabels[field]).filter(Boolean).join("、") || "查询范围" }}。</p>
           </template>
           <p v-else-if="qaResult.status === 'outside_scope'" class="qa-pending-text">这条问题属于 A 系列，超出当前维护范围。</p>
           <template v-else>
-            <p class="qa-pending-text">可查阅下列原始资料，需要保留时选择编辑草稿。</p>
-            <details v-if="qaResult.candidates?.length" class="candidate-evidence">
-              <summary>展开相关原文</summary>
+            <p v-if="qaResult.status !== 'search'" class="qa-pending-text">可查阅下列原始资料，需要保留时选择编辑草稿。</p>
+            <p v-else-if="!qaResult.candidates.length && !qaResult.related_answers?.length" class="qa-pending-text">当前筛选范围内暂无相关原文或已发布答案。</p>
+            <details v-for="item in qaResult.related_answers" :key="item.id" class="citation-section">
+              <summary>{{ questionDisplayText(item) }} · {{ knowledgeScopeLabel(item.scope) }}<template v-if="item.answer.basis_changed"> · 依据已更新</template></summary>
+              <KnowledgeAnswerBody :text="answerDisplayText(item.answer)" />
+              <el-button v-for="citation in item.answer.citations" :key="citation.id" link type="primary" @click="openCitation(citation)">
+                {{ citation.document_title }} {{ citation.source_ref }}
+              </el-button>
+            </details>
+            <details v-if="qaResult.candidates?.length" class="candidate-evidence" :open="qaResult.status === 'search'">
+              <summary>相关原文（{{ qaResult.candidates.length }}）</summary>
               <div class="candidate-heading">
                 <div>
                   <h4>材料候选依据</h4>
@@ -109,7 +117,7 @@
                 </div>
               </div>
               <button
-                v-for="candidate in qaResult.candidates"
+                v-for="candidate in qaResult.candidates.slice(0, qaCandidateLimit)"
                 :key="candidate.chunk_id"
                 type="button"
                 class="candidate-card"
@@ -117,10 +125,12 @@
               >
                 <span>
                   <strong>{{ candidate.document_title }}</strong>
-                  <small>{{ candidate.source_ref }} · 匹配 {{ Math.round(candidate.score * 100) }}%</small>
+                  <small v-if="qaResult.status === 'search'">{{ knowledgeScopeLabel({ ...candidate, model_name: candidate.product_series }) || '资料范围未标注' }}<template v-if="!['domestic', 'overseas'].includes(candidate.market)"> · 市场未标注</template> · {{ candidate.source_ref }}</small>
+                  <small v-else>{{ candidate.source_ref }} · 匹配 {{ Math.round(candidate.score * 100) }}%</small>
                 </span>
                 <p>{{ candidate.excerpt }}</p>
               </button>
+              <el-button v-if="qaResult.candidates.length > qaCandidateLimit" size="small" @click="qaCandidateLimit += 20">显示更多</el-button>
             </details>
           </template>
           <el-button v-if="knowledgeScopePayload(qaResult.scope || {})" size="small" type="primary" plain @click="editQueryDraft">
@@ -413,6 +423,7 @@ const loadQaModels = async () => {
 }
 const qaAsking = ref(false)
 const qaResult = ref(null)
+const qaCandidateLimit = ref(20)
 const evidenceQueryScope = computed(() => {
   const scope = qaResult.value?.scope
   const selected = knowledgeScopePayload(scope || {})
@@ -529,6 +540,7 @@ const askQuestion = async () => {
   try {
     const result = await askKnowledgeQuestion({ question, scope, unified: true })
     if (requestId !== qaAskRequestId || fingerprint !== knowledgeScopeFingerprint(qaScope)) return
+    qaCandidateLimit.value = 20
     qaResult.value = result
     if (result.status === 'pending' && result.scope && !result.history_trace?.events?.length) {
       await nextTick()

@@ -84,6 +84,7 @@ from app.services.knowledge_qa import (
     list_questions,
     merge_question,
     publish_answer,
+    search_question_sources,
 )
 from app.services.knowledge_parameters import topics_for_question
 from app.services.knowledge_configuration_answers import configuration_answer_history, configuration_answers
@@ -93,6 +94,7 @@ from app.services.knowledge_content import (
     KnowledgeDocumentMissingError,
     extract_registered_document,
     get_question_candidate_evidence,
+    is_release_mention_question,
 )
 
 
@@ -213,14 +215,22 @@ async def ask_knowledge_question(
             if a_only_question(data.question):
                 return KnowledgeQuestionResult(status="outside_scope", question=data.question, match_type="none", similarity=0)
             scope = await infer_question_scope(db, data.question, scope)
+            if is_release_mention_question(data.question):
+                evidence = await search_question_sources(db, data.question, scope)
+                return KnowledgeQuestionResult(question=data.question, match_type="none", similarity=0,
+                                               **{**evidence, 'status': 'search'})
             reviewed = await reviewed_answer(
                 db, data.question, scope, configuration_version_id=data.configuration_version_id,
             )
             if reviewed is not None:
                 answered = reviewed["status"] == "configuration"
+                if not answered:
+                    evidence = await search_question_sources(db, data.question, scope)
+                    reviewed.update(evidence)
                 return KnowledgeQuestionResult(
-                    question=data.question, scope=scope, match_type="exact" if answered else "none",
+                    question=data.question, match_type="exact" if answered else "none",
                     similarity=1 if answered else 0, **reviewed,
+                    **({'scope': scope} if answered else {}),
                 )
         topics = await topics_for_question(db, data.question)
         configured = await configuration_answers(
