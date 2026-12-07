@@ -37,12 +37,12 @@ export function answerBlocks(value) {
 
 export function compactAnswerBlocks(value) {
   const blocks = answerBlocks(value)
-  const tableIndex = blocks.findIndex(block => block.type === 'table' && block.columns.includes('实测时长') && block.columns.includes('原表行'))
+  const tableIndex = blocks.findIndex(isRuntimeTable)
   if (tableIndex < 0) return { blocks, context: [] }
 
   const context = blocks.slice(0, tableIndex)
   const body = blocks.slice(tableIndex).map(block => {
-    if (block.type !== 'table' || !block.columns.includes('实测时长')) return block
+    if (!isRuntimeTable(block)) return block
     const sourceColumn = block.columns.indexOf('原表行')
     if (sourceColumn < 0) return block
     const references = block.rows.map(row => row[sourceColumn]).filter(Boolean)
@@ -51,4 +51,29 @@ export function compactAnswerBlocks(value) {
     return { ...block, columns: withoutSource(block.columns), rows: block.rows.map(withoutSource) }
   })
   return { blocks: body, context }
+}
+
+const runtimeDurationColumns = ['实测时长', '实测']
+
+function isRuntimeTable(block) {
+  return block.type === 'table'
+    && (block.columns.includes('原表行') || (block.columns.includes('电池') && block.columns.includes('模式')))
+    && runtimeDurationColumns.some(column => block.columns.includes(column))
+}
+
+export function runtimeAnswerPreview(blocks) {
+  const durationsByBattery = new Map()
+  for (const block of blocks.filter(isRuntimeTable)) {
+    const batteryColumn = block.columns.indexOf('电池')
+    const durationColumn = block.columns.findIndex(column => runtimeDurationColumns.includes(column))
+    for (const row of block.rows) {
+      const battery = row[batteryColumn]?.toUpperCase()
+      const duration = row[durationColumn]?.match(/^(\d+(?:\.\d+)?)\s*分钟$/)
+      if (!/^V\d+BAT$/.test(battery || '') || !duration) continue
+      if (!durationsByBattery.has(battery)) durationsByBattery.set(battery, new Set())
+      durationsByBattery.get(battery).add(Number(duration[1]))
+    }
+  }
+  return Array.from(durationsByBattery, ([battery, durations]) =>
+    `${battery} 实测 ${[...durations].sort((a, b) => a - b).join('、')} 分钟`).join(' · ')
 }

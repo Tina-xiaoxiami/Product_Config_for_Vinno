@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { answerBlocks, compactAnswerBlocks } from '../src/utils/knowledgeAnswerTable.js'
+import { answerPreviewText } from '../src/utils/knowledgeNames.js'
 
 test('plain answers preserve lines and a pipe without a table divider', () => {
   const text = '实测 52 分钟。\n\n条件 A | B\n<em>原文</em>'
@@ -31,4 +32,14 @@ test('compact runtime results open with the table and retain context below it', 
   assert.equal(context[1].text, '便携机台第 50 行')
   assert.deepEqual(answerBlocks(text)[1].columns, ['探头', '原表行', '实测时长'])
   assert.deepEqual(compactAnswerBlocks('52 分钟。'), { blocks: [{ type: 'text', text: '52 分钟。' }], context: [] })
+})
+
+test('runtime previews read one shared format from either archive table layout', () => {
+  const iq = 'V5IQ 是 VINNO 5 的升级版。\n\n| 电池 | 探头 | 模式 | 实测时长 |\n| --- | --- | --- | --- |\n| V9BAT | F2-5CP | B | 73分钟 |\n| V9BAT | 无探头 | 冻结 | 92 分钟 |\n| V9BAT | F2-5CP | 冻结 | 88分钟 |'
+  const configured = '按当前配置匹配的 V8BAT 实测。\n\n| 市场 | 电池 | 模式 | 实测 |\n| --- | --- | --- | --- |\n| 国内 | V8BAT | B | 49分钟 |\n| 海外 | V8BAT | B | 49 分钟 |\n| 国内 | V8BAT | CF | 47分钟 |'
+  assert.equal(answerPreviewText({ answer_text: iq }), 'V9BAT 实测 73、88、92 分钟')
+  assert.equal(answerPreviewText({ answer_text: configured }), 'V8BAT 实测 47、49 分钟')
+  assert.equal(compactAnswerBlocks(configured).blocks[0].type, 'table')
+  assert.equal(compactAnswerBlocks(configured).context[0].text, '按当前配置匹配的 V8BAT 实测。')
+  assert.equal(answerPreviewText({ answer_text: 'Cart-F 内置 V30155。\n\n| 物料 | 数量 |\n| --- | --- |\n| V30155 | 1 |' }), 'Cart-F 内置 V30155。')
 })
