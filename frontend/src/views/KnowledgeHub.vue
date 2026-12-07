@@ -109,7 +109,26 @@
               </el-button>
             </details>
             <details v-if="qaResult.candidates?.length" class="candidate-evidence" :open="qaResult.status === 'search'">
-              <summary>相关原文（{{ qaResult.candidates.length }}）</summary>
+              <summary>相关原文（{{ qaResult.status === 'search' ? qaSourceGroups.length : qaResult.candidates.length }}）</summary>
+              <template v-if="qaResult.status === 'search'">
+                <section v-for="group in qaSourceGroups.slice(0, qaCandidateLimit)" :key="group.key" class="search-source-card" data-testid="qa-search-source-group">
+                  <div class="search-source-heading">
+                    <strong>{{ searchSourceTitle(group.visibleSources[0]) }}</strong>
+                    <div class="search-source-links">
+                      <el-button v-for="{ language, citation } in group.sources" :key="citation.chunk_id" size="small" link type="primary" @click="openCitation(citation)">
+                        {{ language === '原文' ? language : `${language}原文` }} · {{ citation.source_ref }}
+                      </el-button>
+                    </div>
+                  </div>
+                  <p v-for="citation in group.visibleSources" :key="citation.chunk_id" class="search-source-excerpt">{{ citation.excerpt }}</p>
+                  <details v-if="group.otherSources.length" class="search-source-translations">
+                    <summary>{{ group.otherSources.every(item => item.language === '英文') ? '英文摘录' : '其他语言摘录' }}</summary>
+                    <p v-for="{ citation } in group.otherSources" :key="citation.chunk_id" class="search-source-excerpt">{{ citation.excerpt }}</p>
+                  </details>
+                </section>
+                <el-button v-if="qaSourceGroups.length > qaCandidateLimit" size="small" @click="qaCandidateLimit += 20">显示更多</el-button>
+              </template>
+              <template v-else>
               <div class="candidate-heading">
                 <div>
                   <h4>材料候选依据</h4>
@@ -125,12 +144,12 @@
               >
                 <span>
                   <strong>{{ candidate.document_title }}</strong>
-                  <small v-if="qaResult.status === 'search'">{{ knowledgeScopeLabel({ ...candidate, model_name: candidate.product_series }) || '资料范围未标注' }}<template v-if="!['domestic', 'overseas'].includes(candidate.market)"> · 市场未标注</template> · {{ candidate.source_ref }}</small>
-                  <small v-else>{{ candidate.source_ref }} · 匹配 {{ Math.round(candidate.score * 100) }}%</small>
+                  <small>{{ candidate.source_ref }} · 匹配 {{ Math.round(candidate.score * 100) }}%</small>
                 </span>
                 <p>{{ candidate.excerpt }}</p>
               </button>
               <el-button v-if="qaResult.candidates.length > qaCandidateLimit" size="small" @click="qaCandidateLimit += 20">显示更多</el-button>
+              </template>
             </details>
           </template>
           <el-button v-if="knowledgeScopePayload(qaResult.scope || {})" size="small" type="primary" plain @click="editQueryDraft">
@@ -352,6 +371,7 @@ import { questionDisplayText, answerDisplayText, answerPreviewText } from '../ut
 import { computed, onMounted, onBeforeUnmount, nextTick, reactive, ref, watch } from 'vue'
 import { useWorkspaceRefresh } from '../utils/useWorkspaceRefresh'
 import { knowledgeScopePayload, knowledgeScopeLabel, knowledgeScopeFingerprint } from '../utils/knowledgeQueryScope'
+import { groupKnowledgeSearchSources } from '../utils/knowledgeSearchSources'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Delete, Plus, Search } from '@element-plus/icons-vue'
@@ -424,6 +444,14 @@ const loadQaModels = async () => {
 const qaAsking = ref(false)
 const qaResult = ref(null)
 const qaCandidateLimit = ref(20)
+const qaSourceGroups = computed(() => groupKnowledgeSearchSources(qaResult.value?.candidates || []))
+const searchSourceTitle = source => {
+  const scope = knowledgeScopeLabel({ ...source, model_name: source.product_series })
+  if (source.document_type !== 'release_note' || !source.product_series || !source.software_version) {
+    return [source.document_title, scope].filter(Boolean).join(' · ')
+  }
+  return [scope, !['domestic', 'overseas'].includes(source.market) ? '市场未标注' : ''].filter(Boolean).join(' · ')
+}
 const evidenceQueryScope = computed(() => {
   const scope = qaResult.value?.scope
   const selected = knowledgeScopePayload(scope || {})
@@ -895,6 +923,13 @@ onBeforeUnmount(() => { window.removeEventListener('resize', updateQaTableHeight
 .candidate-card > span { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .candidate-card small { color: #92400e; }
 .candidate-card p { margin: 7px 0 0; color: #475569; font-size: 12px; line-height: 1.6; white-space: pre-wrap; }
+.search-source-card { margin-top: 8px; padding: 8px 12px; border: 1px solid var(--el-border-color-light); border-radius: 6px; background: var(--el-bg-color); }
+.search-source-heading, .search-source-links { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
+.search-source-heading { justify-content: space-between; }
+.search-source-links .el-button + .el-button { margin-left: 0; }
+.search-source-excerpt { margin: 4px 0 0; color: var(--el-text-color-regular); font-size: 13px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.search-source-translations { margin-top: 4px; color: var(--el-text-color-secondary); font-size: 12px; }
+.search-source-translations summary { cursor: pointer; width: fit-content; }
 .answer-meta { display: flex; gap: 14px; }
 .citation-section { display: flex; align-items: flex-start; gap: 12px; margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(148, 163, 184, 0.25); }
 .citation-list { display: flex; flex-direction: column; gap: 7px; flex: 1; }
