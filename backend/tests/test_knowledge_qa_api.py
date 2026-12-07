@@ -206,9 +206,13 @@ async def test_unified_partial_scope_searches_release_notes_without_recording_qu
             assert {(row['document_id'], row['software_version'], row['market']) for row in result['candidates']} == {
                 (1, '1.14.80', 'domestic'), (2, '1.14.40', 'overseas'), (5, '1.14.40', 'domestic'),
             }
-            scoped = await ask({'product_model_id': 901, 'software_version': '1.14.80'})
+            scoped = await ask({'product_model_id': 901})
             assert [row['document_id'] for row in scoped['candidates']] == [1]
             assert scoped['question_id'] is None
+            version = await ask({'software_version': '1.14.40'})
+            assert {row['document_id'] for row in version['candidates']} == {2, 5}
+            complete = await ask({'market': 'domestic', 'product_model_id': 901, 'software_version': '1.14.80'})
+            assert [row['document_id'] for row in complete['candidates']] == [1]
         with sqlite3.connect(path) as db:
             assert db.execute('SELECT count(*) FROM knowledge_questions').fetchone()[0] == 0
     finally:

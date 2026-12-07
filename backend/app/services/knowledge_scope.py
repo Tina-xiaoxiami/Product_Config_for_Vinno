@@ -111,6 +111,35 @@ async def resolve_query_scope(session: AsyncSession, supplied: dict | None) -> d
     return {**values, "model_name": row.name, "series_name": row.series_name}
 
 
+async def resolve_search_scope(session: AsyncSession, supplied: dict | None) -> dict:
+    scope = {key: value for key, value in (supplied or {}).items() if value}
+    model_id = scope.get('product_model_id')
+    if model_id:
+        row = (await session.execute(text('''
+            SELECT p.name, s.name AS series_name FROM product_models p
+            JOIN product_series s ON s.id=p.series_id WHERE p.id=:id
+        '''), {'id': model_id})).one_or_none()
+        if row is None:
+            raise KnowledgeScopeError('所选完整机型不存在')
+        market = {'china': 'domestic', 'oversea': 'overseas'}.get(row.series_name.rsplit('-', 1)[-1].casefold())
+        if market is None or scope.get('market', market) != market:
+            raise KnowledgeScopeError('所选机型的正式系列与查询市场不一致或尚未明确')
+        scope.update(market=market, model_name=row.name, series_name=row.series_name)
+    version = scope.get('software_version')
+    if version:
+        version = unicodedata.normalize('NFKC', version).strip()
+        if not re.fullmatch(r'[0-9]+(?:\.[0-9]+){1,3}', version):
+            raise KnowledgeScopeError('请填写明确的软件版本，或留空查询各版本')
+        scope['software_version'] = '.'.join(str(int(part)) for part in version.split('.'))
+    country = scope.get('country')
+    if country:
+        country = country.strip().upper()
+        if not re.fullmatch(r'[A-Z]{2}', country) or (scope.get('market') and (country == 'CN') != (scope['market'] == 'domestic')):
+            raise KnowledgeScopeError('国家须为两位国家代码且与市场一致')
+        scope['country'] = country
+    return scope
+
+
 async def infer_question_scope(session: AsyncSession, question: str, supplied: dict | None) -> dict:
     scope = {key: value for key, value in (supplied or {}).items() if value}
     query = unicodedata.normalize("NFKC", question).casefold()
@@ -154,6 +183,10 @@ async def infer_question_scope(session: AsyncSession, question: str, supplied: d
         if not selected and len(best) == 1:
             _, scope["product_model_id"], market = best[0]
             scope.setdefault("market", market)
+        elif not selected:
+            names = {model['name'] for model in records if model['id'] in {match[1] for match in best}}
+            if len(names) == 1:
+                scope['model_name'] = names.pop()
     return scope
 
 

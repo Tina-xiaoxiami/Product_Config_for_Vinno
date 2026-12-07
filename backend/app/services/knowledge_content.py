@@ -52,6 +52,21 @@ _CONFIRMED_QUERY_EQUIVALENCES = (
         "显示屏亮度调节",
     ),
 )
+_RELEASE_MENTION = re.compile(r'(?:在)?(?:哪些|哪[个一]|什么)(?:软件)?版本(?:有提及|提到|提及|有记录|支持|出现)?|(?:最早|首次)(?:在)?(?:哪个|什么)版本')
+_SEARCH_TERMS = (
+    ('穿刺增强', 'puncture enhancement', 'needle enhancement', 'neddle enhance'),
+    ('凸阵', 'convex', 'curvilinear'),
+)
+
+
+def is_release_mention_question(question: str) -> bool:
+    return bool(_RELEASE_MENTION.search(question))
+
+
+def _search_term_groups(question: str) -> list[tuple[str, ...]]:
+    normalized = normalize_question(question)
+    groups = [tuple(map(normalize_question, group)) for group in _SEARCH_TERMS]
+    return [aliases for aliases in groups if any(alias in normalized for alias in aliases)]
 
 
 class KnowledgeContentError(ValueError):
@@ -784,12 +799,17 @@ async def find_candidate_evidence(
     limit: int = 5,
     scope: dict | None = None,
     include_section_context: bool = False,
+    search_scope: dict | None = None,
 ) -> list[dict]:
     if scope is not None:
         from app.services.knowledge_scope import document_model_identity_unique
         if not await document_model_identity_unique(session, scope):
             return []
-    prefilter_pairs = _candidate_prefilter_pairs(question)
+    release_search = search_scope is not None and is_release_mention_question(question)
+    search_question = _RELEASE_MENTION.sub('', question).strip() if release_search else question
+    search_question = search_question if len(normalize_question(search_question)) >= 2 else question
+    term_groups = _search_term_groups(search_question) if search_scope is not None else []
+    prefilter_pairs = sorted({pair for alias in term_groups[0] for pair in _bigrams(alias)}) if term_groups else _candidate_prefilter_pairs(search_question)
     params = {
         f"prefilter_{index}": f"%{pair}%"
         for index, pair in enumerate(prefilter_pairs)
@@ -813,11 +833,19 @@ async def find_candidate_evidence(
             params["scope_country"] = scope["country"]
         params.update({"scope_market": scope["market"],
                        "scope_model": scope["model_name"], "scope_version": scope["software_version"]})
+    if search_scope is not None:
+        if release_search:
+            prefilter_sql += " AND document.document_type='release_note'"
+        for column, key in (("market", "market"), ("country", "country"), ("version", "software_version")):
+            if value := search_scope.get(key):
+                prefilter_sql += f" AND document.{column}=:search_{column}"
+                params[f"search_{column}"] = value
     result = await session.execute(
         text(
             f"""
             SELECT chunk.id AS chunk_id, chunk.document_id, document.title, CASE WHEN extraction.source_sha256 = document.sha256 THEN document.sha256 END AS version_id,
-                   document.document_type, document.product_series,
+                   document.document_type, document.product_series, document.market, document.country,
+                   document.version AS software_version,
                    chunk.source_ref, chunk.page_number, chunk.content {section_column},
                    COALESCE((
                        SELECT GROUP_CONCAT(
@@ -854,12 +882,22 @@ async def find_candidate_evidence(
         params,
     )
     candidates: list[dict] = []
+    from app.services.knowledge_scope import a_only_question
+    from app.services.knowledge_release_applicability import canonical_model
+
+    model_name = (search_scope or {}).get('model_name')
+    target_model = canonical_model(model_name) if model_name else None
     for row in result:
+        if search_scope is not None:
+            if a_only_question(f'{row.product_series or ""} {row.title}'):
+                continue
+            if target_model and canonical_model(row.product_series or '') != target_model:
+                continue
         section = (row.feature_section or "") if include_section_context else ""
         registration_context = row.registration_context or ""
         product_series_context = "" if registration_context else (row.product_series or "")
         score = _candidate_score(
-            question,
+            search_question,
             f"{section}\n{row.content}" if section else row.content,
             (
                 f"{row.document_type} {row.title} {product_series_context} "
@@ -867,8 +905,26 @@ async def find_candidate_evidence(
                 f"{registration_context}"
             ),
         )
-        if score < 0.3:
-            continue
+        if term_groups:
+            # Match feature and qualifier in the same passage. PDF lines can wrap.
+            passages = re.split(r'[。；;!?！？]|\n(?=\s*(?:[⚫•]|\d+[.、)]|(?:将)?穿刺增强|Extend the probe))', row.content)
+            match = next((index for index, part in enumerate(passages)
+                          if all(any(alias in normalize_question(part) for alias in group) for group in term_groups)), None)
+            if match is None:
+                continue
+            excerpt = passages[match].strip()
+            if excerpt.endswith((':', '：')) or re.search(r'[:：]\s*\d+[、)]', excerpt):
+                for detail in passages[match + 1:match + 3]:
+                    if not detail.strip():
+                        continue
+                    if not re.match(r'\s*\d+[、)]', detail):
+                        break
+                    excerpt += f'\n{detail.strip()}'
+            score = max(score, 0.7)
+        else:
+            if score < (0.47 if release_search else 0.4 if search_scope is not None else 0.3):
+                continue
+            excerpt = _candidate_excerpt(row.content, search_question)
         candidates.append(
             {
                 **({"section_name": section} if include_section_context else {}),
@@ -879,12 +935,19 @@ async def find_candidate_evidence(
                 "version_id": row.version_id,
                 "source_ref": row.source_ref,
                 "page_number": int(row.page_number) if row.page_number else None,
-                "excerpt": _candidate_excerpt(row.content, question),
+                "excerpt": excerpt[:MAX_CANDIDATE_EXCERPT],
                 "score": score,
                 "preview_url": f"/api/knowledge/documents/{row.document_id}/preview",
+                **({"market": row.market, "country": row.country, "product_series": row.product_series,
+                    "software_version": row.software_version} if search_scope is not None else {}),
             }
         )
     candidates.sort(key=lambda item: (-item["score"], item["document_id"], item["chunk_id"]))
+    if search_scope is not None:
+        locations = {}
+        for item in candidates:
+            locations.setdefault((item['document_id'], item['source_ref']), item)
+        return list(locations.values())
     return candidates[:limit]
 
 

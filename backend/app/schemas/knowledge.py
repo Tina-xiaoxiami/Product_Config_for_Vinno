@@ -224,6 +224,10 @@ class KnowledgeCandidateEvidence(BaseModel):
     document_id: int
     document_title: str
     document_type: str
+    market: str | None = None
+    country: str | None = None
+    product_series: str | None = None
+    software_version: str | None = None
     source_ref: str
     page_number: int | None = None
     excerpt: str
@@ -252,6 +256,7 @@ class KnowledgeQuestionResult(BaseModel):
     match_type: str
     similarity: float
     answer: KnowledgeAnswerItem | None = None
+    related_answers: list[KnowledgeQuestionItem] = Field(default_factory=list)
     candidates: list[KnowledgeCandidateEvidence] = Field(default_factory=list)
     parameter_topics: list[KnowledgeParameterTopicCandidate] = Field(default_factory=list)
     scope: dict | None = None
