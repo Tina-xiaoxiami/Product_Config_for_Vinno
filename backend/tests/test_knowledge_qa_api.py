@@ -174,6 +174,48 @@ async def _client_for(database_path, *, migrate_scope=True):
 
 
 @pytest.mark.asyncio
+async def test_unified_partial_scope_searches_release_notes_without_recording_question(tmp_path):
+    path = tmp_path / "partial-search.db"
+    _create_qa_database(path)
+    client, engine = await _client_for(path)
+    try:
+        with sqlite3.connect(path) as db:
+            db.execute("UPDATE knowledge_documents SET document_type='release_note', product_series='V10' WHERE id=1")
+            db.execute("""INSERT INTO knowledge_documents
+                (id, document_type, title, file_name, file_path, version, market, product_series)
+                VALUES (2,'release_note','海外发布说明','overseas.pdf','/tmp/overseas.pdf','1.14.40','overseas','V10'),
+                       (3,'release_note','A3 发布说明','a3.pdf','/tmp/a3.pdf','1.14.40','domestic','A3'),
+                       (4,'whitepaper','V10 白皮书','spec.pdf','/tmp/spec.pdf','1.14.40','domestic','V10'),
+                       (5,'release_note','V6 发布说明','v6.pdf','/tmp/v6.pdf','1.14.40','domestic','VINNO 6')""")
+            db.executemany("INSERT INTO knowledge_document_extractions VALUES (?,'v1',NULL,'completed',1,NULL,NULL,CURRENT_TIMESTAMP)",
+                           [(i,) for i in range(1, 6)])
+            db.executemany("""INSERT INTO knowledge_document_chunks
+                (id,document_id,chunk_index,page_number,source_ref,content,normalized_content,content_hash)
+                VALUES (?,?,0,4,'第4页','穿刺增强支持凸阵探头','穿刺增强支持凸阵探头','hash')""",
+                [(i, i) for i in range(1, 6)])
+        async with client:
+            async def ask(scope=None):
+                result = await client.post('/api/knowledge/questions/ask', json={
+                    'question': '穿刺增强支持凸阵探头在哪些版本有提及', 'scope': scope, 'unified': True,
+                })
+                assert result.status_code == 200, result.text
+                return result.json()
+
+            result = await ask()
+            assert result['status'] == 'search' and result['answer'] is None
+            assert {(row['document_id'], row['software_version'], row['market']) for row in result['candidates']} == {
+                (1, '1.14.80', 'domestic'), (2, '1.14.40', 'overseas'), (5, '1.14.40', 'domestic'),
+            }
+            scoped = await ask({'product_model_id': 901, 'software_version': '1.14.80'})
+            assert [row['document_id'] for row in scoped['candidates']] == [1]
+            assert scoped['question_id'] is None
+        with sqlite3.connect(path) as db:
+            assert db.execute('SELECT count(*) FROM knowledge_questions').fetchone()[0] == 0
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_unified_question_infers_range_and_creates_only_explicit_saved_draft(tmp_path):
     path = tmp_path / "unified.db"
     _create_qa_database(path)
