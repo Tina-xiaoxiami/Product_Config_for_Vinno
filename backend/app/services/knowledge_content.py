@@ -908,8 +908,15 @@ async def find_candidate_evidence(
         if term_groups:
             # Match feature and qualifier in the same passage. PDF lines can wrap.
             passages = re.split(r'[。；;!?！？]|\n(?=\s*(?:[⚫•]|\d+[.、)]|(?:将)?穿刺增强|Extend the probe))', row.content)
-            match = next((index for index, part in enumerate(passages)
-                          if all(any(alias in normalize_question(part) for alias in group) for group in term_groups)), None)
+            match = next((index for index, part in enumerate(passages) if all(
+                any(alias in normalize_question(part) for alias in group) for group in term_groups)), None)
+            if match is None and len(term_groups) > 1:
+                # A titled section can name the function in its heading and the probe in its first bullet.
+                match = next((index for index, part in enumerate(passages[1:], 1)
+                              if re.fullmatch(r'\s*(?:\d+(?:\.\d+)+\.?\s*)?(?:neddle enhance|needle enhancement|puncture enhancement|穿刺增强(?:优化)?)\s*',
+                                              passages[index - 1], re.I)
+                              and all(any(alias in normalize_question(part) for alias in group)
+                                      for group in term_groups[1:])), None)
             if match is None:
                 continue
             excerpt = passages[match].strip()
