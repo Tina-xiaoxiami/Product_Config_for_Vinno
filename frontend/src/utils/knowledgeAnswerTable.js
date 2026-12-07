@@ -34,3 +34,21 @@ export function answerBlocks(value) {
   if (remaining) blocks.push({ type: 'text', text: start === 0 ? text : remaining })
   return blocks
 }
+
+export function compactAnswerBlocks(value) {
+  const blocks = answerBlocks(value)
+  const tableIndex = blocks.findIndex(block => block.type === 'table' && block.columns.includes('实测时长') && block.columns.includes('原表行'))
+  if (tableIndex < 0) return { blocks, context: [] }
+
+  const context = blocks.slice(0, tableIndex)
+  const body = blocks.slice(tableIndex).map(block => {
+    if (block.type !== 'table' || !block.columns.includes('实测时长')) return block
+    const sourceColumn = block.columns.indexOf('原表行')
+    if (sourceColumn < 0) return block
+    const references = block.rows.map(row => row[sourceColumn]).filter(Boolean)
+    if (references.length) context.push({ type: 'text', text: references.join(' · ') })
+    const withoutSource = cells => cells.filter((_, index) => index !== sourceColumn)
+    return { ...block, columns: withoutSource(block.columns), rows: block.rows.map(withoutSource) }
+  })
+  return { blocks: body, context }
+}
