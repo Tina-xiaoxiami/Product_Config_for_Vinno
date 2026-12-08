@@ -7,11 +7,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 from sqlalchemy.exc import IntegrityError
 from typing import Optional
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 import io
 import json
 import zipfile
 from pathlib import Path
+from xml.etree.ElementTree import ParseError
+from xml.parsers.expat import ExpatError
 
 
 class ExportRequest(BaseModel):
@@ -62,6 +64,9 @@ from app.services.model_identity import (
     resolve_import_model_readonly,
 )
 from app.services.config_history import resolve_snapshot_item
+from app.services.config_import_archive import archive_config_import, resolve_config_import_sources
+from app.services.knowledge_content import MAX_OFFICE_EXPANDED_BYTES
+from app.services.original_config_workbook import export_original_workbook
 from app.services.draft_integrity import (
     DraftIntegrityError,
     consolidate_identical_drafts,
@@ -72,6 +77,11 @@ from app.services.draft_integrity import (
 router = APIRouter()
 
 _CONFIG_EXCEL_PREFIX = "Export_SpecExcel_"
+_XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+class OriginalExportRequest(BaseModel):
+    model_ids: list[int] = Field(min_length=1)
 
 
 def parse_merged_cells(ws):
@@ -233,6 +243,7 @@ async def _execute_import(
     results = []
     change_log = []  # 变更记录
     all_touched_pairs = set()
+    import_histories = []
 
     try:
         for series_info, parsed_models in structure:
@@ -758,6 +769,7 @@ async def _execute_import(
                 status="success"
             )
             db.add(history)
+            import_histories.append(history)
 
             results.append({
                 "series": current_series_name,
@@ -1256,6 +1268,9 @@ async def _execute_import(
         from app.services.feature_catalog import sync_optional_feature_catalog
         await sync_optional_feature_catalog(db)
         if commit:
+            if import_mode == "full" and file.filename.casefold().endswith(".xlsx"):
+                await db.flush()
+                archive_config_import(db, import_histories, content)
             await db.commit()
         else:
             await db.flush()
@@ -1343,6 +1358,50 @@ async def cleanup_duplicate_models(db: AsyncSession = Depends(get_db)):
         "kept": [],
         "candidates": candidates,
     }
+
+
+@router.post("/export-original")
+async def export_original_excel(body: OriginalExportRequest, db: AsyncSession = Depends(get_db)):
+    """Resolve the original imports and retain complete column groups for the selected models."""
+    try:
+        sources = await resolve_config_import_sources(db, list(dict.fromkeys(body.model_ids)))
+        workbooks = []
+        unmatched = 0
+        for (source, source_name), model_ids in sources.items():
+            with source.open("rb") as stream:
+                content = stream.read(MAX_OFFICE_EXPANDED_BYTES + 1)
+            if len(content) > MAX_OFFICE_EXPANDED_BYTES:
+                raise ValueError(f"原工作簿「{source_name}」超过导出处理大小上限")
+            workbook, missing = await export_original_workbook(db, content, source_name, model_ids)
+            workbooks.append((source_name, workbook))
+            unmatched += missing
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except (OSError, zipfile.BadZipFile, ParseError, ExpatError, KeyError) as error:
+        raise HTTPException(status_code=422, detail="无法读取归档的原始 XLSX 工作簿") from error
+
+    filename_base = f"{_CONFIG_EXCEL_PREFIX}{datetime.now():%Y%m%d%H%M%S}"
+    if len(workbooks) == 1:
+        output = io.BytesIO(workbooks[0][1])
+        media_type = _XLSX_MIME
+        filename = f"{filename_base}.xlsx"
+    else:
+        output = io.BytesIO()
+        with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            for index, (source_name, workbook) in enumerate(workbooks, 1):
+                stem = Path(source_name).stem.removeprefix(_CONFIG_EXCEL_PREFIX)
+                stem = "".join("_" if c in '/\\<>:"|?*' or ord(c) < 32 else c for c in stem)
+                archive.writestr(f"{_CONFIG_EXCEL_PREFIX}{index}_{stem}.xlsx", workbook)
+        output.seek(0)
+        media_type = "application/zip"
+        filename = f"{filename_base}.zip"
+    return StreamingResponse(
+        output, media_type=media_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Unmatched-Config-Rows": str(unmatched),
+        },
+    )
 
 
 @router.post("/export")

@@ -187,7 +187,7 @@
           >
             <el-button type="primary" :icon="Upload" :loading="previewLoading" :disabled="importing">{{ previewLoading ? '正在分析Excel' : '导入Excel' }}</el-button>
           </el-upload>
-          <el-button :icon="Download" :loading="exporting" @click="handleExport" :title="selectedSeries.length > 1 ? '多个系列按系列导出到一个 ZIP 文件' : '导出当前筛选视图'">导出Excel</el-button>
+          <el-button :icon="Download" :loading="exporting" @click="handleExport" title="沿用导入原表，保留所选机型的配置列">导出Excel</el-button>
 
           <!-- 批量操作 -->
           <el-dropdown v-if="selectedSeries.length > 0" @command="handleBatchOperation">
@@ -1132,7 +1132,7 @@ import {
   getSeriesList, getModels, getConfigRows, getSubseries,
   getCurrentDraftBatch, createDraftBatch, createDraft,
   submitDraftBatch, deleteDraftByKey,
-  importExcel, exportExcel, createVersion,
+  importExcel, exportOriginalExcel, createVersion,
   getEnumValues, previewImportBatch, previewDraftSubmission,
   batchDiscardDrafts, batchSubmitDrafts, checkSubmissionVersion
 } from '../api/data'
@@ -3450,112 +3450,22 @@ const confirmImport = async () => {
   await loadEnumValues()
 }
 
-// 导出Excel - 所见即所得，仅导出当前筛选视图的内容
+// 导出Excel - 沿用选择机型所属的原导入工作簿
 const handleExport = async () => {
   if (exporting.value || !configReady.value || loading.value || applyingModelGroup.value || reviewInteractionLocked.value) return
-  if (selectedSeries.value.length === 0) {
-    ElMessage.warning('请先选择产品系列')
+  const modelIds = [...new Set(selectedModels.value)].filter(
+    id => selectedSeries.value.includes(allModelsMap.value.get(id)?.seriesId)
+  )
+  if (!modelIds.length) {
+    ElMessage.warning('请先选择要导出的机型')
     return
   }
 
-  const visibleFields = [...visibleConfigFields.value]
-  const modelIds = [...selectedModels.value].filter(id => selectedSeries.value.includes(allModelsMap.value.get(id)?.seriesId))
-  if (!modelIds.length || !visibleFields.length) { ElMessage.warning('请先选择机型并显示至少一个配置字段'); return }
-  const seriesIds = [...new Set(selectedSeries.value)].filter(id => modelIds.some(mid => allModelsMap.value.get(mid)?.seriesId === id))
-  const seriesId = seriesIds[0]
-  const seriesNames = seriesIds.map(id => seriesList.value.find(s => s.id === id)?.name || `系列 ${id}`)
-  const seriesName = seriesNames.join('-')
-  const modelNamesList = modelIds.map(id => allModelsMap.value.get(id)?.name).filter(Boolean)
-  const mergedModelNames = mergeModelNames(modelNamesList)
-  const categoryNames = selectedCategories.value.map(c => c.replace(/\s+/g, '')).join('-')
-  const batches = new Map(draftBatchMap.value)
   exporting.value = true
-
   try {
-    // 使用 filteredTableData（已应用所有前端筛选：分类、搜索、草稿、差异、空行隐藏）
-    const visibleData = filteredTableData.value
-    if (visibleData.length === 0) {
-      ElMessage.warning('当前筛选视图没有数据可导出')
-      return
-    }
-
-    ElMessage.info(`正在导出 ${visibleData.length} 行数据，请稍候...`)
-
-    // 提取筛选后的行 ID
-    const visibleItemIds = visibleData.map(r => r.id).filter(id => id != null)
-
-    const seriesModelIds = modelIds
-
-    // 传入筛选后的行 ID、机型 ID 和可见列，后端按此生成 Excel
-    const exportParams = { item_ids: visibleItemIds.join(',') }
-    if (seriesIds.length > 1) exportParams.series_ids = seriesIds
-    if (seriesModelIds.length > 0) {
-      exportParams.model_ids = seriesModelIds.join(',')
-    }
-    // 传入当前可见的配置列字段（最终配置/当前配置/选型类别/研发状态）
-    if (visibleFields.length > 0) {
-      exportParams.visible_fields = visibleFields.join(',')
-    }
     await waitForDraftSaves()
-    if ([...batches].some(([id, batch]) => draftBatchMap.value.get(id) !== batch)) {
-      ElMessage.warning('草稿范围已变化，请重新导出')
-      return
-    }
-    // 传入草稿变更记录，使导出包含变更前后对比
-    const relatedDraftChanges = {}
-    const modelIdSet = new Set(seriesModelIds)
-    const itemIdSet = new Set(visibleItemIds)
-    for (const [key, change] of draftChanges.value.entries()) {
-      const parts = key.split('_')
-      const rowId = parseInt(parts[0])
-      const modelId = parseInt(parts[1])
-      if (itemIdSet.has(rowId) && modelIdSet.has(modelId)) {
-        relatedDraftChanges[key] = { oldValue: change.oldValue, newValue: change.newValue, changeType: change.changeType }
-      }
-    }
-    if (Object.keys(relatedDraftChanges).length > 0) {
-      exportParams.draft_changes = JSON.stringify(relatedDraftChanges)
-    }
-    // 传入删除项的快照值和新增项标识
-    const deletedItems = {}
-    for (const [itemId, modelSet] of deletedItemModelMap.value.entries()) {
-      if (!itemIdSet.has(itemId)) continue
-      for (const modelId of modelSet) {
-        if (modelIdSet.has(modelId)) {
-          const snapKey = `${itemId}_${modelId}`
-          const snapVals = draftDeleteValues.value.get(snapKey)
-          deletedItems[snapKey] = snapVals ? { ...snapVals } : {}
-        }
-      }
-    }
-    if (Object.keys(deletedItems).length > 0) {
-      exportParams.deleted_items = JSON.stringify(deletedItems)
-    }
-    const newItems = {}
-    for (const [itemId, modelSet] of newItemModelMap.value.entries()) {
-      if (!itemIdSet.has(itemId)) continue
-      for (const modelId of modelSet) {
-        if (modelIdSet.has(modelId)) {
-          newItems[`${itemId}_${modelId}`] = true
-        }
-      }
-    }
-    if (Object.keys(newItems).length > 0) {
-      exportParams.new_items = JSON.stringify(newItems)
-    }
-
-    const res = await exportExcel(seriesId, exportParams)
-    let suffix = seriesName
-    if (mergedModelNames) {
-      suffix += `_${mergedModelNames}`
-    }
-    if (categoryNames) {
-      suffix += `_${categoryNames}`
-    }
-
-    const filename = `Export_SpecExcel_${suffix}.${seriesIds.length > 1 ? 'zip' : 'xlsx'}`
-
-    const url = window.URL.createObjectURL(new Blob([res]))
+    const { blob, filename, unmatchedRows } = await exportOriginalExcel(modelIds)
+    const url = window.URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
     link.setAttribute('download', filename)
@@ -3564,50 +3474,22 @@ const handleExport = async () => {
     document.body.removeChild(link)
     window.URL.revokeObjectURL(url)
 
-    ElMessage.success(`导出成功：${seriesName}`)
-  } catch (error) {
-    console.error('导出失败:', error)
-    ElMessage.error('导出失败')
-  } finally { exporting.value = false }
-}
-
-// 合并型号名称（相同前缀合并，如 VINNO 5, VINNO 3, VINNO 6 -> VINNO 5/3/6）
-const mergeModelNames = (modelNames) => {
-  if (!modelNames || modelNames.length === 0) return ''
-  if (modelNames.length === 1) return modelNames[0]
-
-  // 提取公共前缀
-  const getPrefix = (name) => {
-    const match = name.match(/^([a-zA-Z]+\s*)/)
-    return match ? match[1].trim() : name
-  }
-
-  // 提取数字部分
-  const getNumber = (name) => {
-    const match = name.match(/(\d+)/)
-    return match ? match[1] : name
-  }
-
-  // 按前缀分组
-  const groups = {}
-  modelNames.forEach(name => {
-    const prefix = getPrefix(name)
-    const number = getNumber(name)
-    if (!groups[prefix]) groups[prefix] = []
-    groups[prefix].push(number)
-  })
-
-  // 合并各组
-  const result = []
-  for (const [prefix, numbers] of Object.entries(groups)) {
-    if (numbers.length === 1) {
-      result.push(`${prefix} ${numbers[0]}`)
+    if (unmatchedRows) {
+      ElMessage.warning('导出成功，原工作簿中有 ' + unmatchedRows + ' 行未匹配到系统配置，已保留原值')
     } else {
-      result.push(`${prefix} ${numbers.join('/')}`)
+      ElMessage.success('导出成功')
     }
+  } catch (error) {
+    const data = error.response?.data
+    let message = '导出失败'
+    if (data instanceof Blob && data.type.includes('json')) {
+      const detail = await data.text().then(JSON.parse).catch(() => null)
+      if (typeof detail?.detail === 'string') message = detail.detail
+    }
+    ElMessage.error(message)
+  } finally {
+    exporting.value = false
   }
-
-  return result.join('-')
 }
 
 // 批量修改

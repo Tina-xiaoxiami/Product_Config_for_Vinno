@@ -69,6 +69,20 @@ export const exportExcel = (seriesId, params) => api.post('/import-export/export
 }, {
   responseType: 'blob'
 })
+export const exportOriginalExcel = (modelIds) => api.post('/import-export/export-original', {
+  model_ids: modelIds
+}, {
+  responseType: 'blob',
+  transformResponse: [(blob, headers, status) => {
+    if (status >= 400) return blob
+    const extension = blob.type === 'application/zip' ? 'zip' : 'xlsx'
+    return {
+      blob,
+      filename: headers.get('content-disposition')?.match(/filename="([^"]+)"/)?.[1] || 'Export_SpecExcel_配置.' + extension,
+      unmatchedRows: Number(headers.get('x-unmatched-config-rows') || 0)
+    }
+  }]
+})
 export const downloadTemplate = () => api.get('/import-export/template', {
   responseType: 'blob'
 })
