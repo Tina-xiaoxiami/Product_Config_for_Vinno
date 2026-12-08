@@ -9,6 +9,7 @@ from sqlalchemy.orm import selectinload
 from typing import List, Optional
 import json
 import io
+import re
 from datetime import datetime
 
 from app.database import get_db
@@ -63,6 +64,7 @@ async def get_config_rows(
 
     Args:
         categories: 逗号分隔的分类列表，如 "Optional Features,Probes"
+        search: 逗号、顿号、分号或换行分隔的关键词，命中任一关键词即可
         include_empty: 包含空值行，草稿筛选（特别是"删除"筛选）时使用
     """
     # 获取该系列下的所有型号
@@ -96,14 +98,11 @@ async def get_config_rows(
     if category_list:
         query = query.where(ConfigItem.category.in_(category_list))
 
-    if search:
-        query = query.where(
-            (ConfigItem.rd_name.contains(search)) |
-            (ConfigItem.ipn.contains(search)) |
-            (ConfigItem.v_code.contains(search)) |
-            (ConfigItem.zh_desc.contains(search)) |
-            (ConfigItem.en_desc.contains(search))
-        )
+    keywords = dict.fromkeys(part.strip() for part in re.split(r"[,，、;；\r\n]+", search or ""))
+    keywords.pop("", None)
+    if keywords:
+        fields = (ConfigItem.rd_name, ConfigItem.ipn, ConfigItem.v_code, ConfigItem.zh_desc, ConfigItem.en_desc)
+        query = query.where(or_(*(field.contains(keyword) for keyword in keywords for field in fields)))
 
     # 获取总数（在分页前）
     count_query = select(func.count()).select_from(query.subquery())

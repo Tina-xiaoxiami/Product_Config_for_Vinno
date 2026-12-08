@@ -132,11 +132,14 @@
           <el-input
             v-model="searchText"
             :disabled="applyingModelGroup"
-            placeholder="搜索研发名称/IPN号"
+            placeholder="搜索功能/IPN（逗号分隔）"
+            aria-label="搜索功能或 IPN"
+            title="多个关键词用逗号、顿号或分号分隔，也可粘贴多行"
             style="width: 200px"
             clearable
             @input="queueSearch"
             @keyup.enter="flushSearch"
+            @paste="pasteSearchTerms"
             @clear="flushSearch"
           />
 
@@ -2872,6 +2875,20 @@ const isValueChanged = (oldVal, newVal) => _isValueChanged(oldVal, newVal)
 let searchTimer
 const queueSearch = () => { clearTimeout(searchTimer); searchTimer = setTimeout(flushSearch, 300) }
 const flushSearch = () => { clearTimeout(searchTimer); onFilterChange() }
+const pasteSearchTerms = event => {
+  const pasted = event.clipboardData?.getData('text/plain')
+  const input = event.target
+  if (!pasted || !/[\r\n]/.test(pasted) || typeof input?.value !== 'string') return
+
+  event.preventDefault()
+  const terms = pasted.replace(/\r\n?|\n/g, '，')
+  const start = input.selectionStart ?? input.value.length
+  const end = input.selectionEnd ?? start
+  searchText.value = input.value.slice(0, start) + terms + input.value.slice(end)
+  queueSearch()
+  const cursor = start + terms.length
+  nextTick(() => input.setSelectionRange(cursor, cursor))
+}
 const hasActiveFilters = computed(() => Boolean(searchText.value || selectedCategories.value.length !== categoryOptions.length || draftFilterMode.value || showDiffOnly.value || showRdIncomplete.value || Object.values(fieldFilters).some(values => values.length)))
 const resetActiveFilters = async () => {
   clearTimeout(searchTimer)
