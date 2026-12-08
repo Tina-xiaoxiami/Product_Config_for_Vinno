@@ -150,3 +150,51 @@ test('the inline model-group action labels use the selection state for both leve
  assert.match(source,/modelTreeSelectionAction\(group\).*子系列/)
  assert.match(source,/取消选中/)
 })
+
+const marketCatalog = {
+  catalog: [
+    { id: 1, name: 'VINNO 10', series_id: 10, series: 'Older-China' },
+    { id: 2, name: 'VINNO 10', series_id: 20, series: 'Newer-Oversea' },
+    { id: 3, name: 'VINNO 10 CE', series_id: 30, series: 'Earlier-Oversea' },
+    { id: 4, name: 'VINNO 10P', series_id: 40, series: 'Newer-China' }
+  ],
+  groups: [
+    { name: '国内常规', model_ids: [1] },
+    { name: '海外常规', model_ids: [2, 3] },
+    { name: '国内新增', model_ids: [4] }
+  ]
+}
+const marketCombinations = [
+  { name: '国内&海外', sub_series: ['国内常规', '海外常规'] },
+  { name: '国内ALL', sub_series: ['国内常规', '国内新增'] }
+]
+const marketScope = [
+  { key: JSON.stringify([10, '国内常规']), label: 'Older-China / 国内常规', subseriesName: '国内常规', subseries: true, models: [{ id: 1, name: 'VINNO 10' }] },
+  { key: JSON.stringify([30, '海外常规']), label: 'Earlier-Oversea / 海外常规', subseriesName: '海外常规', subseries: true, models: [{ id: 3, name: 'VINNO 10 CE' }] }
+]
+
+test('a China-only scope hides cross-market combinations and keeps its subseries selectable', () => {
+  const combinations = buildModelSelectionTree(marketScope.slice(0, 1), marketCombinations, marketCatalog)
+  assert.deepEqual(combinations.map(section => section.label), ['国内ALL'])
+  assert.equal(combinations[0].subseriesCount, 2)
+  assert.deepEqual(combinations[0].groups.map(group => [group.subseriesName, group.unavailable]), [
+    ['国内常规', false], ['国内新增', true]
+  ])
+
+  const noDomesticCombination = buildModelSelectionTree(marketScope.slice(0, 1), marketCombinations.slice(0, 1), marketCatalog)
+  assert.equal(noDomesticCombination[0].key, 'standalone')
+  assert.equal(noDomesticCombination[0].groups[0].subseriesName, '国内常规')
+})
+
+test('partial left-hand scope retains the real structure of a visible mixed combination', () => {
+  const [mixed] = buildModelSelectionTree(marketScope, marketCombinations, marketCatalog)
+  assert.equal(mixed.subseriesCount, 2)
+  assert.deepEqual(mixed.groups.map(group => group.models.map(model => [model.id, model.unavailable])), [
+    [[1, false]], [[2, true]], [[3, false]]
+  ])
+  const registered = primaryModelOccurrences([mixed], () => true)
+  assert.deepEqual([...registered.keys()], [1, 3])
+  const filtered = filterModelSelectionTree([mixed], 'Newer-Oversea')
+  assert.deepEqual(filtered[0].groups[0].models.map(model => model.id), [2])
+  assert.equal(filtered[0].groups[0].unavailable, true)
+})
