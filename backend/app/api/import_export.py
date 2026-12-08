@@ -71,6 +71,8 @@ from app.services.draft_integrity import (
 
 router = APIRouter()
 
+_CONFIG_EXCEL_PREFIX = "Export_SpecExcel_"
+
 
 def parse_merged_cells(ws):
     """解析合并单元格信息，返回每个合并区域的起始单元格值"""
@@ -1372,7 +1374,8 @@ async def export_excel(
                 "_" if char in '/\\<>:"|?*' or ord(char) < 32 else char
                 for char in series[series_id].name
             ).strip(" .") or "系列"
-            archive.writestr(f"{series_id}_{name}.xlsx", b"".join(chunks))
+            filename = f"{_CONFIG_EXCEL_PREFIX}{series_id}_{name}.xlsx"
+            archive.writestr(filename, b"".join(chunks))
     output.seek(0)
     return StreamingResponse(
         output, media_type="application/zip",
@@ -1680,7 +1683,7 @@ async def _export_series_excel(body: ExportRequest, db: AsyncSession):
     wb.save(output)
     output.seek(0)
 
-    filename = f"{series.name}_{datetime.now().strftime('%Y%m%d%H%M%S')}.xlsx"
+    filename = f"{_CONFIG_EXCEL_PREFIX}{series.name}_{datetime.now():%Y%m%d%H%M%S}.xlsx"
 
     return StreamingResponse(
         output,
