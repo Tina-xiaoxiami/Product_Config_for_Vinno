@@ -53,7 +53,7 @@
             <div v-for="section in filteredModelTree" :key="section.key" class="model-tree-section">
               <div v-if="section.combination" class="model-tree-group-heading">
               <button type="button" class="model-tree-heading model-tree-combination"
-                :aria-expanded="isModelGroupExpanded(section)" :aria-disabled="!!modelFilterText.trim()" :title="modelFilterText.trim() ? '搜索时自动展开匹配机型' : ''" @click.stop="toggleModelGroup(section)">
+                :aria-expanded="isModelGroupExpanded(section)" :title="isModelGroupExpanded(section) ? '收起' : '展开'" @click.stop="toggleModelGroup(section)">
                 <span aria-hidden="true">{{ isModelGroupExpanded(section) ? '▾' : '▸' }}</span>
                 <span>{{ section.label }}</span><small>组合 · {{ section.subseriesCount }} 个子系列</small>
               </button>
@@ -63,9 +63,9 @@
                   :disabled="applyingModelGroup || reviewInteractionLocked" @click.stop="toggleModelTreeSelection(section)">{{ modelTreeSelectionAction(section) }}</el-button>
               </div>
               <div v-show="!section.combination || isModelGroupExpanded(section)" :class="{ 'model-tree-children': section.combination }">
-                <div v-for="group in section.groups" :key="group.key" v-show="!group.searchOnly || isModelGroupExpanded(group)">
+                <div v-for="group in section.groups" :key="group.key" v-show="isModelSearchActive || !group.searchOnly || isModelGroupExpanded(group)">
                   <div class="model-tree-group-heading">
-                    <button type="button" class="model-tree-heading" :aria-expanded="isModelGroupExpanded(group)" :aria-disabled="!!modelFilterText.trim()" :title="modelFilterText.trim() ? '搜索时自动展开匹配机型' : ''" @click.stop="toggleModelGroup(group)">
+                    <button type="button" class="model-tree-heading" :aria-expanded="isModelGroupExpanded(group)" :title="isModelGroupExpanded(group) ? '收起' : '展开'" @click.stop="toggleModelGroup(group)">
                       <span aria-hidden="true">{{ isModelGroupExpanded(group) ? '▾' : '▸' }}</span>
                       <span>{{ group.label }}</span><small>{{ group.models.length }}</small>
                     </button>
@@ -1195,24 +1195,38 @@ const modelSelectionTree = computed(() => {
   return buildModelSelectionTree(modelSelectionGroups.value, definition?.combinations, definition)
 })
 const filteredModelTree = computed(() => filterModelSelectionTree(modelSelectionTree.value, modelFilterText.value))
+const isModelSearchActive = computed(() => Boolean(modelFilterText.value.trim()))
 const expandedModelGroupKeys = ref(new Set())
 const collapsedModelCombinationKeys = ref(new Set())
-const isModelGroupExpanded = group => Boolean(modelFilterText.value.trim()) || (group.combination
-  ? !collapsedModelCombinationKeys.value.has(group.key)
-  : expandedModelGroupKeys.value.has(group.key))
+const collapsedSearchModelGroupKeys = ref(new Set())
+
+watch(() => modelFilterText.value.trim().toLowerCase(), () => {
+  collapsedSearchModelGroupKeys.value = new Set()
+}, { flush: 'sync' })
+
+const isModelGroupExpanded = group => {
+  if (isModelSearchActive.value) return !collapsedSearchModelGroupKeys.value.has(group.key)
+  return group.combination
+    ? !collapsedModelCombinationKeys.value.has(group.key)
+    : expandedModelGroupKeys.value.has(group.key)
+}
 const toggleModelGroup = group => {
-  if (modelFilterText.value.trim()) return
-  const state = group.combination ? collapsedModelCombinationKeys : expandedModelGroupKeys
+  const state = isModelSearchActive.value
+    ? collapsedSearchModelGroupKeys
+    : group.combination ? collapsedModelCombinationKeys : expandedModelGroupKeys
   const keys = new Set(state.value)
   if (keys.has(group.key)) keys.delete(group.key)
   else keys.add(group.key)
   state.value = keys
 }
 const expandModelGroupsForKeyboard = event => {
-  if (event.target.tagName === 'INPUT' && ['ArrowDown', 'ArrowUp', 'Enter', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) {
-    collapsedModelCombinationKeys.value = new Set()
-    expandedModelGroupKeys.value = new Set(modelSelectionTree.value.flatMap(section => [section.key, ...section.groups.map(group => group.key)]))
+  if (event.target.tagName !== 'INPUT' || !['ArrowDown', 'ArrowUp', 'Enter', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) return
+  if (isModelSearchActive.value) {
+    collapsedSearchModelGroupKeys.value = new Set()
+    return
   }
+  collapsedModelCombinationKeys.value = new Set()
+  expandedModelGroupKeys.value = new Set(modelSelectionTree.value.flatMap(section => [section.key, ...section.groups.map(group => group.key)]))
 }
 // Resolve the full visible-series scope, not just search matches.
 const modelTreeSelectionModels = node => {

@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { computed, ref, watch } from 'vue'
 import { buildModelSelectionTree, filterModelSelectionTree, primaryModelOccurrences } from '../src/utils/modelSelectionTree.js'
 const source=readFileSync(new URL('../src/views/Config.vue',import.meta.url),'utf8')
 test('model selector uses shared subseries while matrix retains series grouping',()=>{
@@ -9,10 +10,8 @@ test('model selector uses shared subseries while matrix retains series grouping'
   assert.match(source,/其他机型/)
   assert.match(source,/toggleModelTreeSelection/)
 })
-const ref=value=>({value})
-const computed=fn=>({get value(){return fn()}})
 function app(modelGroups=[{seriesId:6,seriesName:'Tulip-China',models:[{id:40,name:'科研URM',sub_series:['URM']},{id:42,name:'旗舰',sub_series:['非URM']},{id:43,name:'9L',sub_series:[]}]}]){
- const selected=ref([99]); const ctx={ref,computed,buildModelSelectionTree,filterModelSelectionTree,primaryModelOccurrences, modelGroups:ref(modelGroups),modelFilterText:ref(''),tempSelectedModels:selected,applyingModelGroup:ref(false),reviewInteractionLocked:ref(false),applyModelSelection(){}}
+ const selected=ref([99]); const ctx={ref,computed,watch,buildModelSelectionTree,filterModelSelectionTree,primaryModelOccurrences, modelGroups:ref(modelGroups),modelFilterText:ref(''),tempSelectedModels:selected,applyingModelGroup:ref(false),reviewInteractionLocked:ref(false),applyModelSelection(){}}
  const start=source.indexOf('const modelSubseriesProblems =');const end=source.indexOf('// 根据 modelId',start)
  return {...ctx,...new Function(...Object.keys(ctx),source.slice(start,end)+';return {modelTreeSelectionState,modelTreeSelectionLabel,modelTreeSelectionAction,modelSelectionGroups,filteredModelGroups,matchingSelectableModelIds,modelSubseriesDefinition,modelSelectionTree,filteredModelTree,primaryModelGroups,toggleModelTreeSelection,isModelGroupExpanded,toggleModelGroup,expandModelGroupsForKeyboard,toggleTreeModel}')(...Object.values(ctx))}
 }
@@ -112,7 +111,7 @@ test('combinations start expanded while subseries and standalone unclassified mo
  a.toggleModelGroup(combo);assert.equal(a.isModelGroupExpanded(combo),true)
  a.modelSubseriesDefinition.value={combinations:[]}
  assert.equal(a.modelSelectionTree.value[0].groups.some(group=>group.searchOnly),false)
- assert.match(source,/v-show="!group.searchOnly \|\| isModelGroupExpanded\(group\)"/)
+ assert.match(source,/v-show="isModelSearchActive \|\| !group.searchOnly \|\| isModelGroupExpanded\(group\)"/)
 })
 
 
