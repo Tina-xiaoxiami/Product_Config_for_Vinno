@@ -79,6 +79,24 @@ export function buildProbeMatrixRows(document, catalog, results) {
   return [...rows.values()]
 }
 
+export function searchProbeMatrix(rows, features, search) {
+  const query = search.trim().toLowerCase()
+  if (!query) return { rows, features }
+
+  const matches = value => String(value ?? '').toLowerCase().includes(query)
+  const matchingFeatures = features.filter(feature => [feature.name, feature.ipn].some(matches))
+  const matchingRows = rows.filter(row => {
+    const fields = [row.probe_name, row.ipn, row.internal_model, row.category_name, row.material_notes]
+    return fields.some(matches) || Object.values(row.cells).some(cell => cell.records.some(record =>
+      [record.notes, record.defined_reason, record.current_reason, record.defined_excludes, record.current_excludes,
+        record.defined_tender, record.current_tender].some(matches)))
+  })
+  return {
+    rows: matchingFeatures.length && !matchingRows.length ? rows : matchingRows,
+    features: matchingFeatures.length ? matchingFeatures : features,
+  }
+}
+
 // Keep user column order; Element Plus applies fixed at the outer group level.
 export function matrixColumnSegments(layout, features, groups, showRegular = true, showPOC = true) {
   const featureMap = new Map(features.map(f => [f.id, f]))

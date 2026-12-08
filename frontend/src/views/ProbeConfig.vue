@@ -1,13 +1,22 @@
 <template>
   <div class="probe-workspace" v-loading="busy">
     <el-card shadow="never">
-      <template #header><div class="toolbar">
-        <el-select :model-value="current?.id" placeholder="选择已有总集" @change="openWorkspace" style="width:220px" :disabled="busy">
+      <template #header><div class="toolbar workspace-toolbar">
+        <el-select :model-value="current?.id" size="small" placeholder="选择已有总集" @change="openWorkspace" style="width:220px" :disabled="busy">
           <el-option v-for="w in workspaces" :key="w.id" :value="w.id" :label="w.name + (w.has_draft ? ' · 草稿' : '')" />
         </el-select>
         <el-button size="small" @click="createVisible = true">新建共同总集</el-button>
         <SubseriesEditor ref="scopeEditor" button-label="管理子系列与组合" @saved="loadShared" />
         <el-button size="small" @click="$router.push('/probe-versions')">版本历史</el-button>
+        <div v-if="current" class="workspace-actions">
+          <el-button size="small" type="primary" :disabled="!dirty" @click="save">保存草稿</el-button>
+          <el-button size="small" v-if="!current.has_draft" :disabled="dirty" @click="save">建立下一版草稿</el-button>
+          <el-button size="small" :disabled="!current.has_draft && !dirty" @click="discard">废弃草稿</el-button>
+          <el-button size="small" type="success" :disabled="dirty || !current.has_draft" @click="startPublish">发布预览</el-button>
+          <el-button size="small" :disabled="dirty" @click="download">导出 Excel / 模板</el-button>
+          <el-button size="small" :disabled="dirty" @click="fileInput.click()">导入 Excel 草稿</el-button>
+          <input ref="fileInput" type="file" accept=".xlsx,.xls" hidden @change="importFile" />
+        </div>
       </div></template>
       <el-alert v-if="error" :title="error" type="error" :closable="false" />
       <el-empty v-if="!current" description="选择子系列或组合建立共同总集，再按各机型配置计算结果。原有数据保留为待核对初始草稿。" />
@@ -19,33 +28,30 @@
           <el-button size="small" @click="refreshScope">重新核对共享范围</el-button>
           <el-button size="small" @click="reloadTemplateDefinitions">刷新模板定义</el-button>
           <el-button size="small" @click="syncMaterials">补齐机型探头</el-button>
+          <div v-if="current.material_sync?.missing_count || current.material_sync?.unmapped_count" class="material-status" role="status">
+            <el-tag v-if="current.material_sync.missing_count" type="warning" size="small" title="机型配置中有探头物料尚未纳入总集">{{ current.material_sync.missing_count }} 个物料待补齐</el-tag>
+            <el-button v-if="current.material_sync.unmapped_count" size="small" type="warning" plain title="未匹配模板分类的物料定义保持待确认" @click="showMaterialIssues">{{ current.material_sync.unmapped_count }} 个物料待核对分类</el-button>
+          </div>
         </div>
-        <div class="toolbar">
-          <el-button size="small" type="primary" :disabled="!dirty" @click="save">保存草稿</el-button>
-          <el-button size="small" v-if="!current.has_draft" :disabled="dirty" @click="save">建立下一版草稿</el-button>
-          <el-button size="small" :disabled="!current.has_draft && !dirty" @click="discard">废弃草稿</el-button>
-          <el-button size="small" type="success" :disabled="dirty || !current.has_draft" @click="startPublish">发布预览</el-button>
-          <el-button size="small" :disabled="dirty" @click="download">导出 Excel / 模板</el-button>
-          <el-button size="small" :disabled="dirty" @click="fileInput.click()">导入 Excel 草稿</el-button>
-          <input ref="fileInput" type="file" accept=".xlsx,.xls" hidden @change="importFile" />
-        </div>
-        <el-alert v-if="current.material_sync?.missing_count || current.material_sync?.unmapped_count" type="warning" :closable="false" class="material-sync-alert"><template #title><span v-if="current.material_sync.missing_count">机型配置中另有 {{ current.material_sync.missing_count }} 个探头物料尚未纳入总集，请点击“补齐机型探头”。</span><span v-if="current.material_sync.unmapped_count"> {{ current.material_sync.unmapped_count }} 个物料尚未准确匹配模板分类，定义保持待确认。</span><el-button v-if="current.material_sync.unmapped_count" size="small" link @click="showMaterialIssues">查看待核对物料</el-button></template></el-alert>
         <el-tabs v-model="tab"><el-tab-pane label="共同总集" name="total" /><el-tab-pane label="机型结果与差异" name="models" /><el-tab-pane label="待发布变更" name="changes" /></el-tabs>
         <template v-if="tab === 'changes'"><el-alert :title="diffLabel" type="info" :closable="false" /><p>共同总集修改不会清除已有机型差异。发布预览会列出各机型结果及主配置来源。</p>
           <pre class="changes">{{ JSON.stringify({ common: document.rows, modelDifferences: document.overrides }, null, 2) }}</pre>
         </template>
         <template v-else>
-          <div class="toolbar" ref="tableToolbar">
-            <el-input v-model="search" size="small" clearable placeholder="搜索探头 / IPN / 功能 / 说明" aria-label="搜索探头配置" style="width:280px" />
-            <template v-if="tab === 'models'"><el-select v-model="resultModel" size="small" style="width:230px" placeholder="选择结果机型"><el-option v-for="m in memberModels" :key="m.id" :value="m.id" :label="m.series + ' / ' + m.name" /></el-select>
-              <el-checkbox v-model="differencesOnly">仅显示机型差异</el-checkbox>
-              <el-tag v-if="dirty" type="warning" size="small">结果为上次保存草稿；保存后重新计算</el-tag>
-            </template>
-            <el-button v-if="tab === 'total'" size="small" @click="newRow">添加探头物料</el-button>
-
-          </div>
           <div ref="tableContainer" class="table-container">
-            <ProbeConfigurationMatrix :key="tab + resultModel" :document="document" :catalog="catalog" :results="tab === 'models' ? modelMatrixResults : undefined" :model-view="tab === 'models'" :search="search" :differences-only="tab === 'models' && differencesOnly" :height="tableHeight" @edit-cell="editMatrixCell" @remove-probe="removeMatrixProbe" />
+            <ProbeConfigurationMatrix :key="tab + resultModel" :document="document" :catalog="catalog" :results="tab === 'models' ? modelMatrixResults : undefined" :model-view="tab === 'models'" :search="search" :differences-only="tab === 'models' && differencesOnly" :height="tableHeight" @edit-cell="editMatrixCell" @remove-probe="removeMatrixProbe">
+              <template #actions>
+                <el-input v-model="search" size="small" clearable placeholder="探头 / IPN / 功能 / 说明" aria-label="搜索探头配置" class="matrix-search" />
+                <template v-if="tab === 'models'">
+                  <el-select v-model="resultModel" size="small" style="width:190px" placeholder="选择结果机型" aria-label="选择结果机型">
+                    <el-option v-for="m in memberModels" :key="m.id" :value="m.id" :label="m.series + ' / ' + m.name" />
+                  </el-select>
+                  <el-checkbox v-model="differencesOnly" size="small">仅显示机型差异</el-checkbox>
+                  <el-tag v-if="dirty" type="warning" size="small">结果为上次保存草稿；保存后重新计算</el-tag>
+                </template>
+                <el-button v-else size="small" @click="newRow">添加探头物料</el-button>
+              </template>
+            </ProbeConfigurationMatrix>
           </div>
         </template>
       </template>
@@ -187,7 +193,7 @@ async function restoreInheritance() {
 }
 const modelMatrixResults = computed(() => results.value.filter(row => row.model_id === resultModel.value))
 const diffLabel = computed(() => `相对已发布总集：新增 ${diff.value.added || 0}，修改 ${diff.value.modified || 0}，删除 ${diff.value.deleted || 0}；机型差异${diff.value.model_differences_changed ? '有变化' : '无变化'}${dirty.value ? '（先保存以更新统计）' : ''}`)
-const tableContainer = ref(), tableToolbar = ref(), tableHeight = ref(400)
+const tableContainer = ref(), tableHeight = ref(400)
 function measure() { if (tableContainer.value) tableHeight.value = Math.max(220, window.innerHeight - tableContainer.value.getBoundingClientRect().top - 70) }
 watch([tab, current, error], async () => { await nextTick(); measure() })
 const previewColumns = [['probe_name', '探头'], ['feature_name', '功能'], ['defined_status', '定义'], ['current_status', '现状'], ['current_reason', '依据']].map(([key, label]) => ({key, label, width:140, visible:true}))
@@ -226,5 +232,11 @@ onActivated(async () => {
 onUnmounted(() => {window.removeEventListener('resize',measure);window.removeEventListener('beforeunload',beforeUnload)})
 </script>
 <style scoped>
-.material-sync-alert{margin:6px 0}.material-sync-alert :deep(.el-alert__title){display:flex;align-items:center;gap:6px;flex-wrap:wrap}:global(.probe-material-issues .el-message-box__message){white-space:pre-line}.toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}.toolbar .el-button+.el-button{margin-left:0}.scope-line{font-size:13px}.table-container{width:100%;overflow:hidden}.rule-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.rule-grid .el-select{width:100%}.changes{max-height:50vh;overflow:auto;font-size:12px}.probe-workspace :deep(.el-card__body){padding:12px}.probe-workspace p{font-size:13px;line-height:1.6;color:var(--el-text-color-secondary)}
+:global(.probe-material-issues .el-message-box__message){white-space:pre-line}
+.toolbar,.workspace-actions,.material-status{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.toolbar{margin-bottom:8px}.toolbar .el-button+.el-button{margin-left:0}
+.workspace-toolbar{margin-bottom:0}.workspace-actions{margin-left:auto;max-width:100%}
+.scope-line{font-size:13px}.material-status{margin-left:auto}.matrix-search{width:205px}
+.probe-workspace :deep(.el-card__header){padding:8px 12px}
+.table-container{width:100%;overflow:hidden}.rule-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.rule-grid .el-select{width:100%}.changes{max-height:50vh;overflow:auto;font-size:12px}.probe-workspace :deep(.el-card__body){padding:12px}.probe-workspace p{font-size:13px;line-height:1.6;color:var(--el-text-color-secondary)}
 </style>
