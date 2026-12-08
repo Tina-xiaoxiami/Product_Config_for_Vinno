@@ -21,7 +21,7 @@
           <div class="select-all-wrapper" :class="{ 'hide-tags': tempSelectedModels.length === allModelsMap.size && allModelsMap.size > 0 }">
           <el-select
             v-model="tempSelectedModels"
-            :disabled="applyingModelGroup"
+            :disabled="applyingModelGroup || !configReady"
             multiple
             collapse-tags
             collapse-tags-tooltip
@@ -47,32 +47,38 @@
                 <el-button size="small" @click="selectAllModels" :disabled="allModelsMap.size === 0">全选</el-button>
                 <el-button size="small" @click="clearAllModels" :disabled="tempSelectedModels.length === 0">取消</el-button>
                 <el-button size="small" @click="invertModelSelection" :disabled="allModelsMap.size === 0">反选</el-button>
-                <el-button size="small" @click="selectMatchingModels" :disabled="!modelFilterText">选中匹配</el-button>
+                <el-button size="small" @click="selectMatchingModels" :disabled="!modelFilterText.trim() || !matchingSelectableModelIds.length">选中匹配</el-button>
               </div>
             </template>
             <div v-for="section in filteredModelTree" :key="section.key" class="model-tree-section">
               <div v-if="section.combination" class="model-tree-group-heading">
               <button type="button" class="model-tree-heading model-tree-combination"
-                :aria-expanded="isModelGroupExpanded(section)" :aria-disabled="!!modelFilterText.trim()" :title="modelFilterText.trim() ? '搜索时自动展开匹配机型' : ''" @click.stop="toggleModelGroup(section)">
+                :aria-expanded="isModelGroupExpanded(section)" :title="isModelGroupExpanded(section) ? '收起' : '展开'" @click.stop="toggleModelGroup(section)">
                 <span aria-hidden="true">{{ isModelGroupExpanded(section) ? '▾' : '▸' }}</span>
                 <span>{{ section.label }}</span><small>组合 · {{ section.subseriesCount }} 个子系列</small>
               </button>
                 <span v-if="modelTreeSelectionLabel(section)" class="model-tree-selection">{{ modelTreeSelectionLabel(section) }}</span>
-                <el-button link type="primary" :aria-label="'选中组合 ' + section.label" title="选中当前所属系列范围内此组合的全部机型（不受搜索影响）" :disabled="applyingModelGroup || reviewInteractionLocked" @click.stop="selectSubseriesModels(section)">选中</el-button>
+                <el-button link type="primary" :aria-label="modelTreeSelectionAction(section) + '组合 ' + section.label"
+                  :title="modelTreeSelectionAction(section) + '此组合在当前系列范围内的全部机型（不受搜索影响）'"
+                  :disabled="applyingModelGroup || reviewInteractionLocked" @click.stop="toggleModelTreeSelection(section)">{{ modelTreeSelectionAction(section) }}</el-button>
               </div>
               <div v-show="!section.combination || isModelGroupExpanded(section)" :class="{ 'model-tree-children': section.combination }">
-                <div v-for="group in section.groups" :key="group.key" v-show="!group.searchOnly || isModelGroupExpanded(group)">
+                <div v-for="group in section.groups" :key="group.key" v-show="isModelSearchActive || !group.searchOnly || isModelGroupExpanded(group)">
                   <div class="model-tree-group-heading">
-                    <button type="button" class="model-tree-heading" :aria-expanded="isModelGroupExpanded(group)" :aria-disabled="!!modelFilterText.trim()" :title="modelFilterText.trim() ? '搜索时自动展开匹配机型' : ''" @click.stop="toggleModelGroup(group)">
+                    <button type="button" class="model-tree-heading" :aria-expanded="isModelGroupExpanded(group)" :title="isModelGroupExpanded(group) ? '收起' : '展开'" @click.stop="toggleModelGroup(group)">
                       <span aria-hidden="true">{{ isModelGroupExpanded(group) ? '▾' : '▸' }}</span>
                       <span>{{ group.label }}</span><small>{{ group.models.length }}</small>
                     </button>
                     <span v-if="modelTreeSelectionLabel(group)" class="model-tree-selection">{{ modelTreeSelectionLabel(group) }}</span>
-                    <el-button v-if="group.subseries" link type="primary" :aria-label="'选中子系列 ' + group.label" title="选中当前所属系列范围内此子系列的全部机型（不受搜索影响）" :disabled="applyingModelGroup || reviewInteractionLocked" @click.stop="selectSubseriesModels(group)">选中</el-button>
+                    <el-button v-if="group.subseries && !group.unavailable" link type="primary" :aria-label="modelTreeSelectionAction(group) + '子系列 ' + group.label"
+                      :title="modelTreeSelectionAction(group) + '此子系列在当前系列范围内的全部机型（不受搜索影响）'"
+                      :disabled="applyingModelGroup || reviewInteractionLocked" @click.stop="toggleModelTreeSelection(group)">{{ modelTreeSelectionAction(group) }}</el-button>
+                    <span v-else-if="group.unavailable" class="model-tree-unavailable">当前不可选</span>
                   </div>
                   <div v-show="isModelGroupExpanded(group)" class="subseries-model-options">
                     <template v-for="m in group.models" :key="m.id">
-                      <el-option v-if="primaryModelGroups.get(m.id) === group.key" :label="m.name" :value="m.id" />
+                      <li v-if="m.unavailable" role="option" aria-disabled="true" class="el-select-dropdown__item is-disabled">{{ m.name }}</li>
+                      <el-option v-else-if="primaryModelGroups.get(m.id) === group.key" :label="m.name" :value="m.id" />
                       <li v-else role="option" :aria-selected="tempSelectedModels.includes(m.id)" class="el-select-dropdown__item model-tree-duplicate" :class="{ 'is-selected': tempSelectedModels.includes(m.id) }"
                         tabindex="0" @click.stop="toggleTreeModel(m.id)" @keydown.enter.stop.prevent="toggleTreeModel(m.id)" @keydown.space.stop.prevent="toggleTreeModel(m.id)">
                         <span>{{ m.name }}</span><span v-if="tempSelectedModels.includes(m.id)" aria-hidden="true">✓</span>
@@ -128,11 +134,14 @@
           <el-input
             v-model="searchText"
             :disabled="applyingModelGroup"
-            placeholder="搜索研发名称/IPN号"
+            placeholder="搜索功能/IPN（逗号分隔）"
+            aria-label="搜索功能或 IPN"
+            title="多个关键词用逗号、顿号或分号分隔，也可粘贴多行"
             style="width: 200px"
             clearable
             @input="queueSearch"
             @keyup.enter="flushSearch"
+            @paste="pasteSearchTerms"
             @clear="flushSearch"
           />
 
@@ -187,7 +196,7 @@
           >
             <el-button type="primary" :icon="Upload" :loading="previewLoading" :disabled="importing">{{ previewLoading ? '正在分析Excel' : '导入Excel' }}</el-button>
           </el-upload>
-          <el-button :icon="Download" :loading="exporting" @click="handleExport" :title="selectedSeries.length > 1 ? '多个系列按系列导出到一个 ZIP 文件' : '导出当前筛选视图'">导出Excel</el-button>
+          <el-button :icon="Download" :loading="exporting" @click="handleExport" title="沿用导入原表，保留所选机型的配置列">导出Excel</el-button>
 
           <!-- 批量操作 -->
           <el-dropdown v-if="selectedSeries.length > 0" @command="handleBatchOperation">
@@ -1132,7 +1141,7 @@ import {
   getSeriesList, getModels, getConfigRows, getSubseries,
   getCurrentDraftBatch, createDraftBatch, createDraft,
   submitDraftBatch, deleteDraftByKey,
-  importExcel, exportExcel, createVersion,
+  importExcel, exportOriginalExcel, createVersion,
   getEnumValues, previewImportBatch, previewDraftSubmission,
   batchDiscardDrafts, batchSubmitDrafts, checkSubmissionVersion
 } from '../api/data'
@@ -1172,7 +1181,7 @@ const modelGroups = computed(() => {
 const modelFilterText = ref('')
 
 const modelSubseriesProblems = ref([])
-const modelSubseriesCombinations = ref([])
+const modelSubseriesDefinition = ref(null)
 const modelSelectionGroups = computed(() => modelGroups.value.flatMap(series => {
   const names = [...new Set(series.models.flatMap(model => model.sub_series || []))]
   if (!names.length) return [{ ...series, key: `${series.seriesId}:all`, label: series.seriesName }]
@@ -1181,49 +1190,83 @@ const modelSelectionGroups = computed(() => modelGroups.value.flatMap(series => 
   if (other.length) groups.push({ key: `${series.seriesId}:other`, label: `${series.seriesName} / 其他机型`, models: other })
   return groups
 }))
-const modelSelectionTree = computed(() => buildModelSelectionTree(modelSelectionGroups.value, modelSubseriesCombinations.value))
+const modelSelectionTree = computed(() => {
+  const definition = modelSubseriesDefinition.value
+  return buildModelSelectionTree(modelSelectionGroups.value, definition?.combinations, definition)
+})
 const filteredModelTree = computed(() => filterModelSelectionTree(modelSelectionTree.value, modelFilterText.value))
+const isModelSearchActive = computed(() => Boolean(modelFilterText.value.trim()))
 const expandedModelGroupKeys = ref(new Set())
 const collapsedModelCombinationKeys = ref(new Set())
-const isModelGroupExpanded = group => Boolean(modelFilterText.value.trim()) || (group.combination
-  ? !collapsedModelCombinationKeys.value.has(group.key)
-  : expandedModelGroupKeys.value.has(group.key))
+const collapsedSearchModelGroupKeys = ref(new Set())
+
+watch(() => modelFilterText.value.trim().toLowerCase(), () => {
+  collapsedSearchModelGroupKeys.value = new Set()
+}, { flush: 'sync' })
+
+const isModelGroupExpanded = group => {
+  if (isModelSearchActive.value) return !collapsedSearchModelGroupKeys.value.has(group.key)
+  return group.combination
+    ? !collapsedModelCombinationKeys.value.has(group.key)
+    : expandedModelGroupKeys.value.has(group.key)
+}
 const toggleModelGroup = group => {
-  if (modelFilterText.value.trim()) return
-  const state = group.combination ? collapsedModelCombinationKeys : expandedModelGroupKeys
+  const state = isModelSearchActive.value
+    ? collapsedSearchModelGroupKeys
+    : group.combination ? collapsedModelCombinationKeys : expandedModelGroupKeys
   const keys = new Set(state.value)
   if (keys.has(group.key)) keys.delete(group.key)
   else keys.add(group.key)
   state.value = keys
 }
 const expandModelGroupsForKeyboard = event => {
-  if (event.target.tagName === 'INPUT' && ['ArrowDown', 'ArrowUp', 'Enter', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) {
-    collapsedModelCombinationKeys.value = new Set()
-    expandedModelGroupKeys.value = new Set(modelSelectionTree.value.flatMap(section => [section.key, ...section.groups.map(group => group.key)]))
+  if (event.target.tagName !== 'INPUT' || !['ArrowDown', 'ArrowUp', 'Enter', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) return
+  if (isModelSearchActive.value) {
+    collapsedSearchModelGroupKeys.value = new Set()
+    return
   }
+  collapsedModelCombinationKeys.value = new Set()
+  expandedModelGroupKeys.value = new Set(modelSelectionTree.value.flatMap(section => [section.key, ...section.groups.map(group => group.key)]))
 }
 // Resolve the full visible-series scope, not just search matches.
-const modelTreeSelectionIds = node => {
+const modelTreeSelectionModels = node => {
   const full = node.combination
     ? modelSelectionTree.value.find(section => section.key === node.key)
     : modelSelectionTree.value.flatMap(section => section.groups).find(group => group.key === node.key)
   const models = full?.combination ? full.groups.flatMap(group => group.models) : (full || node).models || []
-  return [...new Set(models.map(model => model.id))]
+  return [...new Map(models.map(model => [model.id, model])).values()]
+}
+const selectedTreeModelIds = computed(() => new Set(tempSelectedModels.value))
+const modelTreeSelectionState = node => {
+  const models = modelTreeSelectionModels(node)
+  const ids = models.filter(model => !model.unavailable).map(model => model.id)
+  const count = ids.filter(id => selectedTreeModelIds.value.has(id)).length
+  return { ids, count, total: models.length, complete: count > 0 && count === ids.length }
 }
 const modelTreeSelectionLabel = node => {
-  const ids = modelTreeSelectionIds(node)
-  const selected = new Set(tempSelectedModels.value)
-  const count = ids.filter(id => selected.has(id)).length
-  return !count ? '' : count === ids.length ? '✓ 已全选' : `已选 ${count}/${ids.length}`
+  const { count, total } = modelTreeSelectionState(node)
+  return !count ? '' : count === total ? '✓ 已全选' : `已选 ${count}/${total}`
 }
-const selectSubseriesModels = group => {
+const modelTreeSelectionAction = node => modelTreeSelectionState(node).complete ? '取消选中' : '选中'
+const toggleModelTreeSelection = node => {
   if (applyingModelGroup.value || reviewInteractionLocked.value) return
-  tempSelectedModels.value = [...new Set([...tempSelectedModels.value, ...modelTreeSelectionIds(group)])]
+  const { ids, complete } = modelTreeSelectionState(node)
+  if (!ids.length) return
+
+  const selected = new Set(selectedTreeModelIds.value)
+  for (const id of ids) {
+    if (complete) selected.delete(id)
+    else selected.add(id)
+  }
+  tempSelectedModels.value = [...selected]
   applyModelSelection()
 }
 
 const primaryModelGroups = computed(() => primaryModelOccurrences(filteredModelTree.value, isModelGroupExpanded))
 const filteredModelGroups = computed(() => filteredModelTree.value.flatMap(section => section.groups))
+const matchingSelectableModelIds = computed(() => [...new Set(
+  filteredModelGroups.value.flatMap(group => group.models.filter(model => !model.unavailable).map(model => model.id))
+)])
 const toggleTreeModel = id => {
   if (applyingModelGroup.value || reviewInteractionLocked.value) return
   tempSelectedModels.value = tempSelectedModels.value.includes(id)
@@ -1239,13 +1282,13 @@ const loadModelCombinations = async () => {
   try {
     const data = await getSubseries()
     if (request === modelTreeRequest) {
-      modelSubseriesCombinations.value = data.combinations || []
+      modelSubseriesDefinition.value = data
       // Group application uses map identity for rollback; refresh on the next open if it is busy.
       if (!applyingModelGroup.value) allModelsMap.value = applySharedMemberships(allModelsMap.value, data.groups)
     }
   } catch {
     if (request === modelTreeRequest) {
-      modelSubseriesCombinations.value = []
+      modelSubseriesDefinition.value = null
       ElMessage.warning('子系列组合加载失败，暂按子系列显示，请重新打开重试')
     }
   }
@@ -2553,7 +2596,7 @@ const invertModelSelection = () => {
 const selectMatchingModels = () => {
   const q = modelFilterText.value.trim().toLowerCase()
   if (!q) return
-  const matched = [...new Set(filteredModelGroups.value.flatMap(group => group.models.map(model => model.id)))]
+  const matched = matchingSelectableModelIds.value
   if (matched.length > 0) {
     const current = new Set(tempSelectedModels.value)
     for (const id of matched) current.add(id)
@@ -2855,6 +2898,20 @@ const isValueChanged = (oldVal, newVal) => _isValueChanged(oldVal, newVal)
 let searchTimer
 const queueSearch = () => { clearTimeout(searchTimer); searchTimer = setTimeout(flushSearch, 300) }
 const flushSearch = () => { clearTimeout(searchTimer); onFilterChange() }
+const pasteSearchTerms = event => {
+  const pasted = event.clipboardData?.getData('text/plain')
+  const input = event.target
+  if (!pasted || !/[\r\n]/.test(pasted) || typeof input?.value !== 'string') return
+
+  event.preventDefault()
+  const terms = pasted.replace(/\r\n?|\n/g, '，')
+  const start = input.selectionStart ?? input.value.length
+  const end = input.selectionEnd ?? start
+  searchText.value = input.value.slice(0, start) + terms + input.value.slice(end)
+  queueSearch()
+  const cursor = start + terms.length
+  nextTick(() => input.setSelectionRange(cursor, cursor))
+}
 const hasActiveFilters = computed(() => Boolean(searchText.value || selectedCategories.value.length !== categoryOptions.length || draftFilterMode.value || showDiffOnly.value || showRdIncomplete.value || Object.values(fieldFilters).some(values => values.length)))
 const resetActiveFilters = async () => {
   clearTimeout(searchTimer)
@@ -3450,112 +3507,22 @@ const confirmImport = async () => {
   await loadEnumValues()
 }
 
-// 导出Excel - 所见即所得，仅导出当前筛选视图的内容
+// 导出Excel - 沿用选择机型所属的原导入工作簿
 const handleExport = async () => {
   if (exporting.value || !configReady.value || loading.value || applyingModelGroup.value || reviewInteractionLocked.value) return
-  if (selectedSeries.value.length === 0) {
-    ElMessage.warning('请先选择产品系列')
+  const modelIds = [...new Set(selectedModels.value)].filter(
+    id => selectedSeries.value.includes(allModelsMap.value.get(id)?.seriesId)
+  )
+  if (!modelIds.length) {
+    ElMessage.warning('请先选择要导出的机型')
     return
   }
 
-  const visibleFields = [...visibleConfigFields.value]
-  const modelIds = [...selectedModels.value].filter(id => selectedSeries.value.includes(allModelsMap.value.get(id)?.seriesId))
-  if (!modelIds.length || !visibleFields.length) { ElMessage.warning('请先选择机型并显示至少一个配置字段'); return }
-  const seriesIds = [...new Set(selectedSeries.value)].filter(id => modelIds.some(mid => allModelsMap.value.get(mid)?.seriesId === id))
-  const seriesId = seriesIds[0]
-  const seriesNames = seriesIds.map(id => seriesList.value.find(s => s.id === id)?.name || `系列 ${id}`)
-  const seriesName = seriesNames.join('-')
-  const modelNamesList = modelIds.map(id => allModelsMap.value.get(id)?.name).filter(Boolean)
-  const mergedModelNames = mergeModelNames(modelNamesList)
-  const categoryNames = selectedCategories.value.map(c => c.replace(/\s+/g, '')).join('-')
-  const batches = new Map(draftBatchMap.value)
   exporting.value = true
-
   try {
-    // 使用 filteredTableData（已应用所有前端筛选：分类、搜索、草稿、差异、空行隐藏）
-    const visibleData = filteredTableData.value
-    if (visibleData.length === 0) {
-      ElMessage.warning('当前筛选视图没有数据可导出')
-      return
-    }
-
-    ElMessage.info(`正在导出 ${visibleData.length} 行数据，请稍候...`)
-
-    // 提取筛选后的行 ID
-    const visibleItemIds = visibleData.map(r => r.id).filter(id => id != null)
-
-    const seriesModelIds = modelIds
-
-    // 传入筛选后的行 ID、机型 ID 和可见列，后端按此生成 Excel
-    const exportParams = { item_ids: visibleItemIds.join(',') }
-    if (seriesIds.length > 1) exportParams.series_ids = seriesIds
-    if (seriesModelIds.length > 0) {
-      exportParams.model_ids = seriesModelIds.join(',')
-    }
-    // 传入当前可见的配置列字段（最终配置/当前配置/选型类别/研发状态）
-    if (visibleFields.length > 0) {
-      exportParams.visible_fields = visibleFields.join(',')
-    }
     await waitForDraftSaves()
-    if ([...batches].some(([id, batch]) => draftBatchMap.value.get(id) !== batch)) {
-      ElMessage.warning('草稿范围已变化，请重新导出')
-      return
-    }
-    // 传入草稿变更记录，使导出包含变更前后对比
-    const relatedDraftChanges = {}
-    const modelIdSet = new Set(seriesModelIds)
-    const itemIdSet = new Set(visibleItemIds)
-    for (const [key, change] of draftChanges.value.entries()) {
-      const parts = key.split('_')
-      const rowId = parseInt(parts[0])
-      const modelId = parseInt(parts[1])
-      if (itemIdSet.has(rowId) && modelIdSet.has(modelId)) {
-        relatedDraftChanges[key] = { oldValue: change.oldValue, newValue: change.newValue, changeType: change.changeType }
-      }
-    }
-    if (Object.keys(relatedDraftChanges).length > 0) {
-      exportParams.draft_changes = JSON.stringify(relatedDraftChanges)
-    }
-    // 传入删除项的快照值和新增项标识
-    const deletedItems = {}
-    for (const [itemId, modelSet] of deletedItemModelMap.value.entries()) {
-      if (!itemIdSet.has(itemId)) continue
-      for (const modelId of modelSet) {
-        if (modelIdSet.has(modelId)) {
-          const snapKey = `${itemId}_${modelId}`
-          const snapVals = draftDeleteValues.value.get(snapKey)
-          deletedItems[snapKey] = snapVals ? { ...snapVals } : {}
-        }
-      }
-    }
-    if (Object.keys(deletedItems).length > 0) {
-      exportParams.deleted_items = JSON.stringify(deletedItems)
-    }
-    const newItems = {}
-    for (const [itemId, modelSet] of newItemModelMap.value.entries()) {
-      if (!itemIdSet.has(itemId)) continue
-      for (const modelId of modelSet) {
-        if (modelIdSet.has(modelId)) {
-          newItems[`${itemId}_${modelId}`] = true
-        }
-      }
-    }
-    if (Object.keys(newItems).length > 0) {
-      exportParams.new_items = JSON.stringify(newItems)
-    }
-
-    const res = await exportExcel(seriesId, exportParams)
-    let suffix = seriesName
-    if (mergedModelNames) {
-      suffix += `_${mergedModelNames}`
-    }
-    if (categoryNames) {
-      suffix += `_${categoryNames}`
-    }
-
-    const filename = `Export_SpecExcel_${suffix}.${seriesIds.length > 1 ? 'zip' : 'xlsx'}`
-
-    const url = window.URL.createObjectURL(new Blob([res]))
+    const { blob, filename, unmatchedRows } = await exportOriginalExcel(modelIds)
+    const url = window.URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
     link.setAttribute('download', filename)
@@ -3564,50 +3531,22 @@ const handleExport = async () => {
     document.body.removeChild(link)
     window.URL.revokeObjectURL(url)
 
-    ElMessage.success(`导出成功：${seriesName}`)
-  } catch (error) {
-    console.error('导出失败:', error)
-    ElMessage.error('导出失败')
-  } finally { exporting.value = false }
-}
-
-// 合并型号名称（相同前缀合并，如 VINNO 5, VINNO 3, VINNO 6 -> VINNO 5/3/6）
-const mergeModelNames = (modelNames) => {
-  if (!modelNames || modelNames.length === 0) return ''
-  if (modelNames.length === 1) return modelNames[0]
-
-  // 提取公共前缀
-  const getPrefix = (name) => {
-    const match = name.match(/^([a-zA-Z]+\s*)/)
-    return match ? match[1].trim() : name
-  }
-
-  // 提取数字部分
-  const getNumber = (name) => {
-    const match = name.match(/(\d+)/)
-    return match ? match[1] : name
-  }
-
-  // 按前缀分组
-  const groups = {}
-  modelNames.forEach(name => {
-    const prefix = getPrefix(name)
-    const number = getNumber(name)
-    if (!groups[prefix]) groups[prefix] = []
-    groups[prefix].push(number)
-  })
-
-  // 合并各组
-  const result = []
-  for (const [prefix, numbers] of Object.entries(groups)) {
-    if (numbers.length === 1) {
-      result.push(`${prefix} ${numbers[0]}`)
+    if (unmatchedRows) {
+      ElMessage.warning('导出成功，原工作簿中有 ' + unmatchedRows + ' 行未匹配到系统配置，已保留原值')
     } else {
-      result.push(`${prefix} ${numbers.join('/')}`)
+      ElMessage.success('导出成功')
     }
+  } catch (error) {
+    const data = error.response?.data
+    let message = '导出失败'
+    if (data instanceof Blob && data.type.includes('json')) {
+      const detail = await data.text().then(JSON.parse).catch(() => null)
+      if (typeof detail?.detail === 'string') message = detail.detail
+    }
+    ElMessage.error(message)
+  } finally {
+    exporting.value = false
   }
-
-  return result.join('-')
 }
 
 // 批量修改
@@ -4987,6 +4926,7 @@ onActivated(async () => {
 .model-tree-heading:focus-visible { outline:2px solid var(--el-color-primary); outline-offset:1px; }
 .model-tree-combination { flex:1; font-weight:600; padding:7px 0; }
 .model-tree-selection { flex-shrink:0; font-size:11px; color:var(--el-color-primary); }
+.model-tree-unavailable { flex-shrink:0; font-size:11px; color:var(--el-text-color-secondary); }
 .model-tree-group-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:0 12px; }
 .model-tree-group-heading .el-button { flex-shrink:0; }
 .model-tree-children { margin-left:12px; border-left:1px solid var(--el-border-color-lighter); }

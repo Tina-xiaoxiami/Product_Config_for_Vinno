@@ -37,14 +37,15 @@ test('Config refresh rejects stale memberships without resetting selected models
   const source = readFileSync(new URL('../src/views/Config.vue', import.meta.url), 'utf8')
   const block = source.slice(source.indexOf('let modelTreeRequest = 0'), source.indexOf('// 根据 modelId'))
   const applyingModelGroup = { value: false }
-  const requests = [], allModelsMap = { value: new Map([[1, { id: 1, sub_series: ['old'] }]]) }, combinations = { value: [] }
-  const refresh = new Function('getSubseries', 'allModelsMap', 'modelSubseriesCombinations', 'applySharedMemberships', 'ElMessage', 'applyingModelGroup', block + ';return loadModelCombinations')(
-    () => new Promise(resolve => requests.push(resolve)), allModelsMap, combinations, applySharedMemberships, { warning() {} }, applyingModelGroup)
+  const requests = [], allModelsMap = { value: new Map([[1, { id: 1, sub_series: ['old'] }]]) }, definitions = { value: null }
+  const refresh = new Function('getSubseries', 'allModelsMap', 'modelSubseriesDefinition', 'applySharedMemberships', 'ElMessage', 'applyingModelGroup', block + ';return loadModelCombinations')(
+    () => new Promise(resolve => requests.push(resolve)), allModelsMap, definitions, applySharedMemberships, { warning() {} }, applyingModelGroup)
   const first = refresh(), second = refresh()
-  requests[1]({ combinations: [{ name: 'new' }], groups: [{ name: 'new', model_ids: [1] }] }); await second
+  requests[1]({ catalog: [{id: 2, series: 'Other-Oversea'}], combinations: [{ name: 'new' }], groups: [{ name: 'new', model_ids: [1] }] }); await second
   requests[0]({ combinations: [{ name: 'old' }], groups: [{ name: 'old', model_ids: [1] }] }); await first
   assert.deepEqual(allModelsMap.value.get(1).sub_series, ['new'])
-  assert.equal(combinations.value[0].name, 'new')
+  assert.equal(definitions.value.combinations[0].name, 'new')
+  assert.equal(definitions.value.catalog[0].id, 2)
   const previous = allModelsMap.value
   const busyRefresh = refresh(); applyingModelGroup.value = true
   requests[2]({ groups: [{ name: 'busy', model_ids: [1] }] }); await busyRefresh

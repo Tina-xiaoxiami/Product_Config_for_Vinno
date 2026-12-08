@@ -28,6 +28,7 @@ Thumbs.db
 *.db
 *.sqlite
 *.sqlite3
+*-config-import-originals/
 registration_artifacts/
 registration_sources/
 release_attachments/

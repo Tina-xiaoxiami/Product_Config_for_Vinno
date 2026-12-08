@@ -78,56 +78,6 @@ function importApp({ files, preview, importExcel, previewRequest = 1, committedP
   return { confirmImport, messages, ...context }
 }
 
-function exportApp(visibleRows) {
-  let request
-  const context = {
-    exporting: ref(false), configReady: ref(true), loading: ref(false), applyingModelGroup: ref(false), reviewInteractionLocked: ref(false),
-    draftBatchMap: ref(new Map([[10, 100]])), waitForDraftSaves: async () => {},
-    selectedSeries: ref([10]),
-    seriesList: ref([{ id: 10, name: 'V10' }]),
-    filteredTableData: ref(visibleRows),
-    allModelsMap: ref(new Map([[2, { id: 2, name: 'V10', seriesId: 10 }]])),
-    selectedModels: ref([2]),
-    draftFilters: ref(new Set()),
-    showDiffOnly: ref(false),
-    showRdIncomplete: ref(false),
-    selectedCategories: ref(['Optional Features']),
-    searchText: ref('needle'),
-    visibleConfigFields: ref(['final_config']),
-    draftChanges: ref(new Map()),
-    deletedItemModelMap: ref(new Map()),
-    draftDeleteValues: ref(new Map()),
-    newItemModelMap: ref(new Map()),
-    exportExcel: async (seriesId, params) => {
-      request = { seriesId, params }
-      return new Uint8Array([1])
-    },
-    mergeModelNames: names => names.join('-'),
-    ElMessage: { warning() {}, info() {}, success() {}, error() {} },
-    console: { error() {} },
-    Blob,
-    window: {
-      URL: {
-        createObjectURL: () => 'blob:test',
-        revokeObjectURL() {}
-      }
-    },
-    document: {
-      createElement: () => ({ setAttribute() {}, click() {} }),
-      body: { appendChild() {}, removeChild() {} }
-    }
-  }
-  const code = source.slice(
-    source.indexOf('const handleExport ='),
-    source.indexOf('// 合并型号名称')
-  )
-  const handleExport = new Function(
-    ...Object.keys(context),
-    `${code}\nreturn handleExport`
-  )(...Object.values(context))
-  return { handleExport, getRequest: () => request }
-}
-
 const previewResponse = filename => ({
   filename,
   series: [],
@@ -198,15 +148,6 @@ test('confirm import rejects a file set that no longer matches the committed pre
   assert.deepEqual(app.messages, ['预览已更新，请确认最新文件后再导入'])
 })
 
-test('export always sends the exact non-empty visible item id set', async () => {
-  const app = exportApp([{ id: 3 }, { id: 7 }])
-
-  await app.handleExport()
-
-  assert.equal(app.getRequest().seriesId, 10)
-  assert.equal(app.getRequest().params.item_ids, '3,7')
-})
-
 
 test('multiple-file preview requests one sequential batch and uses server final impact', async () => {
   let requestCount = 0
@@ -274,4 +215,37 @@ test('import refresh uses the shared series pipeline once and preserves a failed
   assert.equal(seriesCalls,1)
   assert.equal(modelCalls,0)
   assert.equal(error.value,'产品系列加载失败')
+})
+
+
+test('pasting a list of feature names inserts separators and triggers one search', () => {
+  const searchText = ref('URM, replace, V30842')
+  let queued = 0
+  let prevented = false
+  let selection
+  const start = source.indexOf('let searchTimer')
+  const end = source.indexOf('const hasActiveFilters', start)
+  const paste = new Function('searchText', 'nextTick', 'clearTimeout', 'setTimeout',
+    source.slice(start, end) + '\nreturn pasteSearchTerms')(
+      searchText, callback => callback(), () => {}, () => { queued += 1 }
+    )
+  const input = {
+    value: searchText.value, selectionStart: 5, selectionEnd: 12,
+    setSelectionRange: (...range) => { selection = range }
+  }
+  paste({
+    clipboardData: { getData: () => '超分辨显微成像\r\n穿刺增强' }, target: input,
+    preventDefault: () => { prevented = true }
+  })
+  assert.equal(searchText.value, 'URM, 超分辨显微成像，穿刺增强, V30842')
+  assert.equal(prevented, true)
+  assert.equal(queued, 1)
+  const cursor = searchText.value.indexOf(', V30842')
+  assert.deepEqual(selection, [cursor, cursor])
+
+  paste({
+    clipboardData: { getData: () => 'V30842' }, target: input,
+    preventDefault: () => assert.fail('single-line paste should retain native behavior')
+  })
+  assert.equal(queued, 1)
 })

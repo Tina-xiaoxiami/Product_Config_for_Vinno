@@ -23,7 +23,11 @@ async def client(tmp_path):
             ProductModel(id=2, series_id=2, name="Other"),
             ProductModel(id=3, series_id=1, name="Disabled", is_enabled=False),
             ProductModel(id=4, series_id=1, name="Merged", status="已合并"),
-            *[ConfigItem(id=i, row_index=i, category="Optional Features", rd_name=f"Item {i}") for i in range(1, 8)],
+            *[
+                ConfigItem(id=i, row_index=i, category="Probes" if i == 7 else "Optional Features",
+                           rd_name=f"Item {i}", ipn="IPN-6" if i == 6 else None)
+                for i in range(1, 8)
+            ],
         ])
         await db.flush()
         db.add_all([
@@ -72,3 +76,28 @@ async def test_search_counts_only_matching_visible_rows_and_unknown_series_is_em
     assert [row["id"] for row in data["items"]] == [6]
     data = (await client.get("/api/config/rows", params={"series_id": 999})).json()
     assert data == {"items": [], "total": 0}
+
+
+
+@pytest.mark.asyncio
+async def test_multiple_search_terms_match_any_field_before_counting_and_paging(client):
+    for skip, item in [(0, 5), (1, 6)]:
+        response = await client.get("/api/config/rows", params={
+            "series_id": 1, "search": " Item 5， IPN-6、Item 6； Item 1; ",
+            "skip": skip, "limit": 1,
+        })
+        assert response.status_code == 200
+        assert response.json()["total"] == 2
+        assert [row["id"] for row in response.json()["items"]] == [item]
+
+
+@pytest.mark.asyncio
+async def test_multiline_search_combines_with_category_and_ignores_empty_terms(client):
+    response = await client.get("/api/config/rows", params={
+        "series_id": 1, "search": "Item 2, Item 7\n   ;", "categories": "Optional Features", "include_empty": True,
+    })
+    items = response.json()["items"]
+    assert [row["id"] for row in items] == [2]
+
+    response = await client.get("/api/config/rows", params={"series_id": 1, "search": " ，；、  "})
+    assert [row["id"] for row in response.json()["items"]] == [5, 6]
