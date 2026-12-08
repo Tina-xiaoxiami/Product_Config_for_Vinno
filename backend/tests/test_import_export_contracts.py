@@ -1509,7 +1509,8 @@ async def test_export_in_original_format_changes_managed_values_only(db):
     assert exported.active["H5"].value == "SELECT"
     assert exported.active["E5"].value == "Feature"
     assert exported.active["F7"].value == "HISTORICAL"
-    assert exported.active["F5"].font == sheet["F5"].font
+    assert exported.active["F5"].style_id == sheet["F5"].style_id
+    assert exported.active["F5"].font.color.rgb == "FF123456"
     assert exported.active.merged_cells.ranges == sheet.merged_cells.ranges
     assert exported.active.freeze_panes == "F5"
     assert exported.active.column_dimensions["F"].width == 24
