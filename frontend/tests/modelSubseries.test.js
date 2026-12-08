@@ -217,3 +217,48 @@ test('mixed selection status never treats unavailable models as selected', () =>
   assert.equal(a.modelTreeSelectionLabel(mixed),'已选 2/3')
   assert.equal(a.modelTreeSelectionAction(mixed),'取消选中')
 })
+
+test('searching defaults to expansion but both combination and subseries can be closed and reopened', () => {
+ const a=app()
+ a.modelSubseriesDefinition.value={combinations:[{name:'科研组合',sub_series:['URM']}]}
+ const [combo]=a.modelSelectionTree.value
+ const [group]=combo.groups
+ a.toggleModelGroup(combo)
+ assert.equal(a.isModelGroupExpanded(combo),false)
+ assert.equal(a.isModelGroupExpanded(group),false)
+
+ a.modelFilterText.value='科研'
+ assert.equal(a.isModelGroupExpanded(combo),true)
+ assert.equal(a.isModelGroupExpanded(group),true)
+
+ for (const node of [group,combo]) {
+  a.toggleModelGroup(node)
+  assert.equal(a.isModelGroupExpanded(node),false)
+  a.toggleModelGroup(node)
+  assert.equal(a.isModelGroupExpanded(node),true)
+ }
+ a.modelFilterText.value=''
+ assert.equal(a.isModelGroupExpanded(combo),false)
+ assert.equal(a.isModelGroupExpanded(group),false)
+ assert.deepEqual(a.tempSelectedModels.value,[99])
+})
+
+test('new searches and keyboard navigation reopen matches without changing browsing expansion', () => {
+ const a=app()
+ const group=a.modelSelectionGroups.value[0]
+ a.modelFilterText.value='URM'
+ a.toggleModelGroup(group)
+ assert.equal(a.isModelGroupExpanded(group),false)
+ a.modelFilterText.value='科研'
+ assert.equal(a.isModelGroupExpanded(group),true)
+ a.toggleModelGroup(group)
+ a.expandModelGroupsForKeyboard({key:'ArrowDown',target:{tagName:'INPUT'}})
+ assert.equal(a.isModelGroupExpanded(group),true)
+ a.modelFilterText.value=''
+ assert.equal(a.isModelGroupExpanded(group),false)
+})
+
+test('a collapsed search-only group keeps its heading and toggle visible', () => {
+ assert.ok(source.includes('v-show="isModelSearchActive || !group.searchOnly || isModelGroupExpanded(group)"'))
+ assert.ok(!source.includes(':aria-disabled="!!modelFilterText.trim()"'))
+})
