@@ -216,3 +216,36 @@ test('import refresh uses the shared series pipeline once and preserves a failed
   assert.equal(modelCalls,0)
   assert.equal(error.value,'产品系列加载失败')
 })
+
+
+test('pasting a list of feature names inserts separators and triggers one search', () => {
+  const searchText = ref('URM, replace, V30842')
+  let queued = 0
+  let prevented = false
+  let selection
+  const start = source.indexOf('let searchTimer')
+  const end = source.indexOf('const hasActiveFilters', start)
+  const paste = new Function('searchText', 'nextTick', 'clearTimeout', 'setTimeout',
+    source.slice(start, end) + '\nreturn pasteSearchTerms')(
+      searchText, callback => callback(), () => {}, () => { queued += 1 }
+    )
+  const input = {
+    value: searchText.value, selectionStart: 5, selectionEnd: 12,
+    setSelectionRange: (...range) => { selection = range }
+  }
+  paste({
+    clipboardData: { getData: () => '超分辨显微成像\r\n穿刺增强' }, target: input,
+    preventDefault: () => { prevented = true }
+  })
+  assert.equal(searchText.value, 'URM, 超分辨显微成像，穿刺增强, V30842')
+  assert.equal(prevented, true)
+  assert.equal(queued, 1)
+  const cursor = searchText.value.indexOf(', V30842')
+  assert.deepEqual(selection, [cursor, cursor])
+
+  paste({
+    clipboardData: { getData: () => 'V30842' }, target: input,
+    preventDefault: () => assert.fail('single-line paste should retain native behavior')
+  })
+  assert.equal(queued, 1)
+})
