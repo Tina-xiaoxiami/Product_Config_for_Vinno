@@ -62,44 +62,28 @@ function isRuntimeTable(block) {
 }
 
 export function runtimeAnswerPreview(blocks) {
-  const probesByBattery = new Map()
+  const byBattery = new Map()
   for (const block of blocks.filter(isRuntimeTable)) {
     const batteryColumn = block.columns.indexOf('电池')
     const probeColumn = block.columns.indexOf('探头')
     const modeColumn = block.columns.indexOf('模式')
-    const conditionsColumn = block.columns.indexOf('测试条件')
     const durationColumn = block.columns.findIndex(column => runtimeDurationColumns.includes(column))
     for (const row of block.rows) {
       const battery = row[batteryColumn]?.toUpperCase()
-      const probe = row[probeColumn]?.toUpperCase()
+      const probe = row[probeColumn]
+      const mode = (row[modeColumn] || '').replace(/\s+/g, '').toUpperCase()
       const time = row[durationColumn]?.match(/^(\d+(?:\.\d+)?)\s*分钟$/)
-      if (!/^V\d+BAT$/.test(battery || '') || !probe || probe === '无探头' || !/^B\s*(?:模式)?$/i.test(row[modeColumn] || '') || !time) continue
-      const minutes = Number(time[1])
-      const remaining = runtimeBatteryRemaining(row[conditionsColumn])
-      if (!probesByBattery.has(battery)) probesByBattery.set(battery, new Map())
-      const probes = probesByBattery.get(battery)
-      if (!probes.has(probe)) probes.set(probe, new Map())
-      const runs = probes.get(probe)
-      if (!runs.has(minutes)) runs.set(minutes, new Set())
-      if (remaining !== null) runs.get(minutes).add(remaining)
+      if (!/^V\d+BAT$/.test(battery || '') || !probe || probe === '无探头' || !time) continue
+      const condition = /^(?:B|CF|2D)(?:模式)?$/.test(mode) ? 'live' : /^(?:2D)?冻结$/.test(mode) ? 'frozen' : null
+      if (!condition) continue
+      if (!byBattery.has(battery)) byBattery.set(battery, { live: Infinity, frozen: Infinity })
+      const minimum = byBattery.get(battery)
+      minimum[condition] = Math.min(minimum[condition], Number(time[1]))
     }
   }
-  return Array.from(probesByBattery, ([battery, probes]) => {
-    const results = Array.from(probes, ([probe, runs]) => {
-      const times = Array.from(runs, ([minutes, remaining]) => {
-        const label = Array.from(remaining, percent => `${percent}%`).join('、')
-        return `${minutes} 分钟${label ? `（剩余 ${label}）` : ''}`
-      })
-      return `${probe} ${times.join('、')}`
-    })
-    return `${battery}（B 模式）${results.join(' · ')}`
+  return Array.from(byBattery, ([battery, { live, frozen }]) => {
+    const scan = Number.isFinite(live) ? `实时扫查约 ${live} 分钟` : '实时扫查缺实测'
+    const freeze = Number.isFinite(frozen) ? `冻结 ${frozen} 分钟` : '冻结缺实测'
+    return `采用 ${battery} 实测，${scan}，${freeze}`
   }).join(' / ')
-}
-
-function runtimeBatteryRemaining(conditions = '') {
-  const match = conditions.match(/(?:关机余量|关机电量剩余|剩余电量)\s*(?:（原表值）|\(原表值\))?\s*[:：]?\s*(\d+(?:\.\d+)?)\s*([%％])?/)
-  if (!match) return null
-  const value = Number(match[1])
-  if (match[2]) return value <= 100 ? value : null
-  return value <= 1 ? Number((value * 100).toFixed(6)) : null
 }
