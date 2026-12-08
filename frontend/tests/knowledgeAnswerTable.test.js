@@ -37,7 +37,7 @@ test('compact runtime results open with the table and retain context below it', 
 test('runtime previews read one shared format from either archive table layout', () => {
   const iq = 'V5IQ 是 VINNO 5 的升级版。\n\n| 电池 | 探头 | 模式 | 实测时长 |\n| --- | --- | --- | --- |\n| V9BAT | F2-5CP | B | 73分钟 |\n| V9BAT | 无探头 | 冻结 | 92 分钟 |\n| V9BAT | F2-5CP | 冻结 | 88分钟 |'
   const configured = '按当前配置匹配的 V8BAT 实测。\n\n| 市场 | 电池 | 探头 | 模式 | 实测 |\n| --- | --- | --- | --- | --- |\n| 国内 | V8BAT | G1-4P | B | 49分钟 |\n| 海外 | V8BAT | G1-4P | B | 49 分钟 |\n| 国内 | V8BAT | G1-4P | CF | 47分钟 |'
-  assert.equal(answerPreviewText({ answer_text: iq }), '采用 V9BAT 实测，实时扫查约 73 分钟，冻结 88 分钟')
+  assert.equal(answerPreviewText({ answer_text: iq }), '采用 V9BAT 实测，实时扫查约 73 分钟，冻结约 88 分钟')
   assert.equal(answerPreviewText({ answer_text: configured }), '采用 V8BAT 实测，实时扫查约 47 分钟，冻结缺实测')
   assert.equal(compactAnswerBlocks(configured).blocks[0].type, 'table')
   assert.equal(compactAnswerBlocks(configured).context[0].text, '按当前配置匹配的 V8BAT 实测。')
@@ -46,5 +46,5 @@ test('runtime previews read one shared format from either archive table layout',
 
 test('runtime previews aggregate across probes independently for scanning and freezing', () => {
   const text = '| 电池 | 探头 | 模式 | 实测时长 | 测试条件 |\n| --- | --- | --- | --- | --- |\n| V9BAT | S1-6PV | B模式 | 52分钟 | 关机余量（原表值） 0.07 |\n| V9BAT | S1-6PV | B模式 | 60分钟 | 关机余量 0% |\n| V9BAT | G1-4P | B | 73分钟 | 未注明放电终点 |\n| V9BAT | X4-12L | 冻结 | 54分钟 | — |\n| V9BAT | 无探头 | 冻结 | 50分钟 | — |'
-  assert.equal(answerPreviewText({ answer_text: text }), '采用 V9BAT 实测，实时扫查约 52 分钟，冻结 54 分钟')
+  assert.equal(answerPreviewText({ answer_text: text }), '采用 V9BAT 实测，实时扫查约 52 分钟，冻结约 54 分钟')
 })
