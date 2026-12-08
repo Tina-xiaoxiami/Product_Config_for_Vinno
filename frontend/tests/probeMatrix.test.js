@@ -1,7 +1,21 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildProbeMatrixRows, newProbeMaterialRows, matrixColumnSegments, probeMaterialExists, groupProbeVariants } from '../src/utils/probeMatrix.js'
+import { buildProbeMatrixRows, newProbeMaterialRows, matrixColumnSegments, probeMaterialExists, groupProbeVariants, searchProbeMatrix } from '../src/utils/probeMatrix.js'
 import { formatProbeSupport, parseProbeExcludes } from '../src/utils/probeSupport.js'
+
+test('one matrix search can narrow material rows or feature columns independently', () => {
+  const rows = [
+    { probe_name: 'P1', ipn: 'A123', material_notes: '旧款', cells: { 4: { records: [{ notes: '装配说明' }] } } },
+    { probe_name: 'P2', ipn: 'B321', cells: {} },
+  ]
+  const features = [{ id: 4, name: '穿刺增强', ipn: 'F123' }, { id: 5, name: 'VFlow' }]
+  assert.deepEqual(searchProbeMatrix(rows, features, ' a123 '), { rows: [rows[0]], features })
+  assert.deepEqual(searchProbeMatrix(rows, features, '装配说明'), { rows: [rows[0]], features })
+  assert.deepEqual(searchProbeMatrix(rows, features, 'vflow'), { rows, features: [features[1]] })
+  assert.deepEqual(searchProbeMatrix(rows, features, 'f123'), { rows, features: [features[0]] })
+  assert.deepEqual(searchProbeMatrix(rows, features, '无匹配'), { rows: [], features })
+  assert.deepEqual(searchProbeMatrix(rows, features, ' '), { rows, features })
+})
 
 test('probe matrix uses one material row with feature cells instead of repeated probe/function rows', () => {
   const document = { rows: [

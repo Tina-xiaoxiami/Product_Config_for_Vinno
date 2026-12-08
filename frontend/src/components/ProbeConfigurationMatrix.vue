@@ -1,22 +1,28 @@
 <template>
   <section class="probe-matrix" :style="{height: height + 'px'}">
     <div class="matrix-toolbar">
-      <div class="matrix-legend"><span class="legend-square supported" />支持 <span class="legend-square conditional" />条件支持 <span class="legend-square unsupported" />不支持</div>
+      <slot name="actions" />
+      <el-popover placement="bottom-start" :width="220" trigger="click">
+        <template #reference>
+          <el-button size="small" :type="allGroups ? 'default' : 'primary'" :plain="!allGroups" aria-label="功能分类">
+            功能分类<span v-if="!allGroups">（{{ selectedGroups.length }}）</span>
+          </el-button>
+        </template>
+        <el-checkbox v-model="allGroups" :indeterminate="groupIndeterminate" size="small">全选</el-checkbox>
+        <el-checkbox-group v-model="selectedGroups" class="group-options" size="small" aria-label="功能分类">
+          <el-checkbox v-for="group in catalog.feature_groups" :key="group.id" :value="group.id">{{ group.name }}</el-checkbox>
+        </el-checkbox-group>
+      </el-popover>
+      <div class="matrix-legend"><span><i class="legend-square supported" />支持</span><span><i class="legend-square conditional" />条件支持</span><span><i class="legend-square unsupported" />不支持</span></div>
       <div class="matrix-controls">
         <el-switch v-model="showRegular" size="small" active-text="常规" />
         <el-switch v-model="showPOC" size="small" active-text="POC" />
-        <el-radio-group v-model="valueSide" size="small"><el-radio-button value="defined">定义</el-radio-button><el-radio-button value="current">现状</el-radio-button><el-radio-button value="both">对照</el-radio-button></el-radio-group>
+        <el-radio-group v-model="valueSide" size="small" aria-label="定义取自已提交模板；对照上行为定义，下行为现状"><el-radio-button value="defined">定义</el-radio-button><el-radio-button value="current">现状</el-radio-button><el-radio-button value="both" title="上行为定义，下行为现状">对照</el-radio-button></el-radio-group>
         <el-radio-group v-model="showMode" size="small"><el-radio value="auto">智能</el-radio><el-radio value="supported">显示支持</el-radio><el-radio value="excluded">显示排除</el-radio></el-radio-group>
       </div>
-    </div>
-    <div class="matrix-toolbar">
-      <el-input v-model="featureSearch" placeholder="搜索功能名称" size="small" clearable style="width:160px" />
-      <el-checkbox v-model="allGroups" :indeterminate="groupIndeterminate" size="small">全选</el-checkbox>
-      <el-checkbox-group v-model="selectedGroups" class="group-options" size="small"><el-checkbox v-for="group in catalog.feature_groups" :key="group.id" :value="group.id" :label="group.id">{{ group.name }}</el-checkbox></el-checkbox-group>
       <span class="matrix-count">{{ matrixRows.length }} 个探头物料 · {{ visibleFeatures.length }} 个功能</span>
       <TableColumnSettings :model-value="displayLayout" :defaults="defaultColumns" @update:model-value="applyLayout" />
     </div>
-    <div class="matrix-note">定义自动取自已提交模板；机型视图保留各机型差异。{{ valueSide === 'both' ? '单元格上行为定义，下行为现状。' : '' }}</div>
     <div class="matrix-table-wrap">
       <el-table :key="structureKey" :data="matrixRows" border stripe size="small" height="100%" :header-cell-style="headerStyle" @header-dragend="resize">
         <template v-for="segment in columnSegments" :key="segment.key"><el-table-column v-if="segment.column" v-for="column in [segment.column]" :key="column.key" :prop="column.key" :label="column.label" :width="column.width" :fixed="column.fixed">
@@ -50,13 +56,13 @@ import { ElMessage } from 'element-plus'
 import TableColumnSettings from './TableColumnSettings.vue'
 import ProbeSupportCell from './ProbeSupportCell.vue'
 import ProbeColumnFilter from './ProbeColumnFilter.vue'
-import { buildProbeMatrixRows, matrixColumnSegments } from '../utils/probeMatrix'
+import { buildProbeMatrixRows, matrixColumnSegments, searchProbeMatrix } from '../utils/probeMatrix'
 import { probeGroupColors } from '../utils/probeSupport'
 import { loadColumnLayout, normalizeColumnLayout, saveColumnLayout } from '../utils/tableColumnLayout'
 import { filterProbeRows } from '../utils/probeTableFilters'
 const props = defineProps({ document:{type:Object,required:true}, catalog:{type:Object,required:true}, results:Array, modelView:Boolean, search:{type:String,default:''}, differencesOnly:Boolean, height:{type:Number,default:500} })
 const emit = defineEmits(['edit-cell','remove-probe'])
-const showRegular = ref(true), showPOC = ref(true), showMode = ref('auto'), valueSide = ref('defined'), featureSearch = ref('')
+const showRegular = ref(true), showPOC = ref(true), showMode = ref('auto'), valueSide = ref('defined')
 const selectedGroups = ref((props.catalog.feature_groups || []).map(g => g.id))
 const allGroups = computed({get:()=>selectedGroups.value.length === (props.catalog.feature_groups || []).length,set:value=>{selectedGroups.value = value ? props.catalog.feature_groups.map(g=>g.id) : []}})
 const groupIndeterminate = computed(()=>selectedGroups.value.length > 0 && !allGroups.value)
@@ -75,7 +81,10 @@ const displayLayout = computed(() => layout.value.map(column => ({...column,labe
 function applyLayout(value){layout.value=normalizeColumnLayout(defaultColumns.value,value);saveColumnLayout(storage,storageKey,layout.value,ElMessage.warning)}
 function resize(width, old, column){applyLayout(layout.value.map(c=>c.key===column.property?{...c,width}:c))}
 const featureMap = computed(()=>new Map(props.catalog.features.map(f=>[f.id,{...f,name:featureCurrentName(f.id,f.name)}])))
-const visibleFeatures = computed(()=>layout.value.filter(c=>c.visible&&c.key.startsWith('feature:')).map(c=>featureMap.value.get(Number(c.key.slice(8)))).filter(f=>f&&selectedGroups.value.includes(f.group_id)&&f.name.toLowerCase().includes(featureSearch.value.toLowerCase())))
+const availableFeatures = computed(() => layout.value.filter(c => c.visible && c.key.startsWith('feature:'))
+  .map(c => featureMap.value.get(Number(c.key.slice(8))))
+  .filter(f => f && selectedGroups.value.includes(f.group_id)))
+const visibleFeatures = computed(() => searchResult.value.features)
 const columnSegments = computed(()=>matrixColumnSegments(layout.value, visibleFeatures.value, props.catalog.feature_groups || [], showRegular.value, showPOC.value))
 const structureKey = computed(()=>JSON.stringify(columnSegments.value.map(segment=>segment.column
   ? {key:segment.column.key,fixed:segment.column.fixed}
@@ -87,12 +96,29 @@ function categoryApps(id,kind){return props.catalog.category_apps?.[id]?.[kind]|
 function allApps(id){return [...(showRegular.value?categoryApps(id,'regular'):[]),...(showPOC.value?categoryApps(id,'poc'):[])]}
 const rowFilters=ref({})
 const allMatrixRows=computed(()=>buildProbeMatrixRows(props.document,props.catalog,props.results))
-const matrixRows = computed(()=>filterProbeRows(allMatrixRows.value,rowFilters.value).filter(row=>(!props.search||JSON.stringify(row).toLowerCase().includes(props.search.toLowerCase()))&&(!props.differencesOnly||Object.values(row.cells).some(c=>c.has_override||c.defined_status!==c.current_status))))
+const searchResult = computed(() => searchProbeMatrix(allMatrixRows.value, availableFeatures.value, props.search))
+const matrixRows = computed(() => filterProbeRows(searchResult.value.rows, rowFilters.value)
+  .filter(row => !props.differencesOnly || Object.values(row.cells).some(c => c.has_override || c.defined_status !== c.current_status)))
 function filterValues(key){return [...new Set(allMatrixRows.value.map(row=>String(row[key]??'')))].sort()}
 function cellTitle(cell){if(!cell)return '该功能尚无记录';return [cell.defined_reason,cell.current_reason,cell.notes,cell.keys.length>1?'合并展示 '+cell.keys.length+' 条相同物料记录':''].filter(Boolean).join('\n')}
 function editCell(row,feature){const cell=row.cells[feature.id];if(!cell)return;emit('edit-cell',{...cell,probe_name:row.probe_name,ipn:row.ipn,feature_name:feature.name})}
 watch(()=>props.catalog.features.map(f=>f.id).join('|'),()=>{layout.value=normalizeColumnLayout(defaultColumns.value,layout.value)})
 </script>
 <style scoped>
-.probe-matrix{display:flex;flex-direction:column;min-height:300px;overflow:hidden}.matrix-toolbar,.matrix-controls,.matrix-legend,.base-heading{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.base-heading{justify-content:space-between;flex-wrap:nowrap}.matrix-toolbar{margin-bottom:7px}.matrix-controls{margin-left:auto}.matrix-legend{font-size:12px}.legend-square{display:inline-block;width:14px;height:14px;border:1px solid #cbd5e1;border-radius:2px}.supported{background:#dcfce7}.conditional{background:#fef3c7}.unsupported{background:#f1f5f9}.group-options{display:flex;gap:6px;flex-wrap:wrap}.group-options .el-checkbox{margin-right:0;height:24px}.matrix-count{margin-left:auto;font-size:12px;color:#64748b}.matrix-note{font-size:12px;color:#64748b;margin-bottom:7px}.matrix-table-wrap{flex:1;min-height:180px;overflow:hidden}.row-apps{max-height:86px;overflow:auto;display:flex;gap:3px;align-content:flex-start;flex-wrap:wrap}.row-apps .el-tag{font-size:10px;height:auto;white-space:normal;line-height:1.3;padding:2px 4px}.material-detail{font-size:10px;color:#64748b;line-height:1.5;overflow-wrap:anywhere}.feature-heading{font-size:12px;white-space:normal;line-height:1.4}.matrix-cell{width:100%;min-height:32px;border:0;padding:2px;background:transparent;cursor:pointer;text-align:center}.matrix-cell:focus-visible{outline:2px solid #409eff}.matrix-cell small{display:block;color:#64748b;font-size:10px}.probe-matrix :deep(.el-table .cell){padding:4px 6px}
+.probe-matrix{display:flex;flex-direction:column;min-height:300px;overflow:hidden}
+.matrix-toolbar,.matrix-controls,.matrix-legend,.base-heading{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.matrix-toolbar{margin-bottom:6px}
+.matrix-toolbar :deep(.el-button + .el-button){margin-left:0}
+.matrix-controls{margin-left:auto;gap:8px}
+.matrix-controls :deep(.el-radio){margin-right:8px}
+.matrix-controls :deep(.el-radio:last-child){margin-right:0}
+.base-heading{justify-content:space-between;flex-wrap:nowrap}
+.matrix-legend{font-size:12px;white-space:nowrap}
+.matrix-legend span{display:inline-flex;align-items:center;gap:3px}
+.legend-square{display:inline-block;width:12px;height:12px;border:1px solid #cbd5e1;border-radius:2px}
+.supported{background:#dcfce7}.conditional{background:#fef3c7}.unsupported{background:#f1f5f9}
+.group-options{display:flex;flex-direction:column;align-items:flex-start;max-height:220px;overflow:auto}
+.group-options .el-checkbox{margin-right:0;height:26px}
+.matrix-count{font-size:12px;color:#64748b;white-space:nowrap}
+.matrix-table-wrap{flex:1;min-height:180px;overflow:hidden}.row-apps{max-height:86px;overflow:auto;display:flex;gap:3px;align-content:flex-start;flex-wrap:wrap}.row-apps .el-tag{font-size:10px;height:auto;white-space:normal;line-height:1.3;padding:2px 4px}.material-detail{font-size:10px;color:#64748b;line-height:1.5;overflow-wrap:anywhere}.feature-heading{font-size:12px;white-space:normal;line-height:1.4}.matrix-cell{width:100%;min-height:32px;border:0;padding:2px;background:transparent;cursor:pointer;text-align:center}.matrix-cell:focus-visible{outline:2px solid #409eff}.matrix-cell small{display:block;color:#64748b;font-size:10px}.probe-matrix :deep(.el-table .cell){padding:4px 6px}
 </style>
