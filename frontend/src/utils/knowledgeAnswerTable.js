@@ -83,7 +83,7 @@ export function runtimeAnswerPreview(blocks) {
   }
   return Array.from(byBattery, ([battery, { live, frozen }]) => {
     const scan = Number.isFinite(live) ? `实时扫查约 ${live} 分钟` : '实时扫查缺实测'
-    const freeze = Number.isFinite(frozen) ? `冻结 ${frozen} 分钟` : '冻结缺实测'
+    const freeze = Number.isFinite(frozen) ? `冻结约 ${frozen} 分钟` : '冻结缺实测'
     return `采用 ${battery} 实测，${scan}，${freeze}`
   }).join(' / ')
 }
