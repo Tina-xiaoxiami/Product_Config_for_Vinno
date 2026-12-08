@@ -16,12 +16,12 @@ function app(){
  const start=source.indexOf('const modelSubseriesProblems =');const end=source.indexOf('// 根据 modelId',start)
  return {...ctx,...new Function(...Object.keys(ctx),source.slice(start,end)+';return {modelTreeSelectionIds,modelTreeSelectionLabel,modelSelectionGroups,filteredModelGroups,modelSubseriesCombinations,modelSelectionTree,filteredModelTree,primaryModelGroups,selectSubseriesModels,isModelGroupExpanded,toggleModelGroup,expandModelGroupsForKeyboard,toggleTreeModel}')(...Object.values(ctx))}
 }
-test('subseries selectors retain other models, search group labels and preserve previous selections',()=>{
+test('a full subseries toggles off and retains models outside the group',()=>{
  const a=app();assert.deepEqual(a.modelSelectionGroups.value.map(g=>g.models.map(m=>m.id)),[[40],[42],[43]])
  a.modelFilterText.value='URM';assert.equal(a.filteredModelGroups.value.length,2)
  a.selectSubseriesModels(a.modelSelectionGroups.value[0]);assert.deepEqual(a.tempSelectedModels.value,[99,40])
- a.selectSubseriesModels(a.modelSelectionGroups.value[0]);assert.deepEqual(a.tempSelectedModels.value,[99,40])
- a.reviewInteractionLocked.value=true;a.selectSubseriesModels(a.modelSelectionGroups.value[1]);assert.deepEqual(a.tempSelectedModels.value,[99,40])
+ a.selectSubseriesModels(a.modelSelectionGroups.value[0]);assert.deepEqual(a.tempSelectedModels.value,[99])
+ a.reviewInteractionLocked.value=true;a.selectSubseriesModels(a.modelSelectionGroups.value[1]);assert.deepEqual(a.tempSelectedModels.value,[99])
 })
 
 test('model lists start collapsed, expand explicitly or for search and keyboard without changing selection',()=>{
@@ -66,9 +66,11 @@ test('overlapping branches register one option per model at a visible occurrence
  assert.equal(a.primaryModelGroups.value.get(40),first.groups[0].key)
  a.toggleModelGroup(second.groups[0])
  assert.equal(a.primaryModelGroups.value.get(40),second.groups[0].key)
- a.selectSubseriesModels(first.groups[0]);a.selectSubseriesModels(second.groups[0])
+ a.selectSubseriesModels(first.groups[0])
  assert.deepEqual(a.tempSelectedModels.value,[99,40])
- a.toggleTreeModel(40);assert.deepEqual(a.tempSelectedModels.value,[99])
+ assert.equal(a.modelTreeSelectionLabel(second.groups[0]),'✓ 已全选')
+ a.selectSubseriesModels(second.groups[0]);assert.deepEqual(a.tempSelectedModels.value,[99])
+ assert.equal(a.modelTreeSelectionLabel(first.groups[0]),'')
  a.toggleTreeModel(40);assert.deepEqual(a.tempSelectedModels.value,[99,40])
  a.modelFilterText.value='组合A'
  assert.equal(a.primaryModelGroups.value.get(40),first.groups[0].key)
@@ -114,7 +116,7 @@ test('combinations start expanded while subseries and standalone unclassified mo
 })
 
 
-test('selecting a combination merges all members once and reports full or partial selection across search', () => {
+test('a partial combination selects all and a full combination clears all its members across search', () => {
  const a=app()
  a.modelSubseriesCombinations.value=[{name:'全部',sub_series:['URM','非URM']}]
  const section=a.modelSelectionTree.value[0]
@@ -129,10 +131,18 @@ test('selecting a combination merges all members once and reports full or partia
  assert.deepEqual(a.tempSelectedModels.value,[99,40,42])
  assert.equal(a.modelTreeSelectionLabel(filtered),'✓ 已全选')
  a.selectSubseriesModels(filtered)
- assert.deepEqual(a.tempSelectedModels.value,[99,40,42])
- a.toggleTreeModel(40)
+ assert.deepEqual(a.tempSelectedModels.value,[99])
+ assert.equal(a.modelTreeSelectionLabel(filtered),'')
+ a.toggleTreeModel(42)
  assert.equal(a.modelTreeSelectionLabel(filtered),'已选 1/2')
  a.reviewInteractionLocked.value=true
  a.selectSubseriesModels(filtered)
  assert.deepEqual(a.tempSelectedModels.value,[99,42])
+})
+
+
+test('the inline model-group action labels use the selection state for both levels', () => {
+ assert.match(source,/modelTreeSelectionAction\(section\).*组合/)
+ assert.match(source,/modelTreeSelectionAction\(group\).*子系列/)
+ assert.match(source,/取消选中/)
 })
