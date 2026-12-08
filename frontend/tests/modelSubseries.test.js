@@ -11,10 +11,10 @@ test('model selector uses shared subseries while matrix retains series grouping'
 })
 const ref=value=>({value})
 const computed=fn=>({get value(){return fn()}})
-function app(){
- const selected=ref([99]); const ctx={ref,computed,buildModelSelectionTree,filterModelSelectionTree,primaryModelOccurrences, modelGroups:ref([{seriesId:6,seriesName:'Tulip-China',models:[{id:40,name:'科研URM',sub_series:['URM']},{id:42,name:'旗舰',sub_series:['非URM']},{id:43,name:'9L',sub_series:[]}]}]),modelFilterText:ref(''),tempSelectedModels:selected,applyingModelGroup:ref(false),reviewInteractionLocked:ref(false),applyModelSelection(){}}
+function app(modelGroups=[{seriesId:6,seriesName:'Tulip-China',models:[{id:40,name:'科研URM',sub_series:['URM']},{id:42,name:'旗舰',sub_series:['非URM']},{id:43,name:'9L',sub_series:[]}]}]){
+ const selected=ref([99]); const ctx={ref,computed,buildModelSelectionTree,filterModelSelectionTree,primaryModelOccurrences, modelGroups:ref(modelGroups),modelFilterText:ref(''),tempSelectedModels:selected,applyingModelGroup:ref(false),reviewInteractionLocked:ref(false),applyModelSelection(){}}
  const start=source.indexOf('const modelSubseriesProblems =');const end=source.indexOf('// 根据 modelId',start)
- return {...ctx,...new Function(...Object.keys(ctx),source.slice(start,end)+';return {modelTreeSelectionIds,modelTreeSelectionLabel,modelTreeSelectionAction,modelSelectionGroups,filteredModelGroups,modelSubseriesCombinations,modelSelectionTree,filteredModelTree,primaryModelGroups,toggleModelTreeSelection,isModelGroupExpanded,toggleModelGroup,expandModelGroupsForKeyboard,toggleTreeModel}')(...Object.values(ctx))}
+ return {...ctx,...new Function(...Object.keys(ctx),source.slice(start,end)+';return {modelTreeSelectionState,modelTreeSelectionLabel,modelTreeSelectionAction,modelSelectionGroups,filteredModelGroups,matchingSelectableModelIds,modelSubseriesDefinition,modelSelectionTree,filteredModelTree,primaryModelGroups,toggleModelTreeSelection,isModelGroupExpanded,toggleModelGroup,expandModelGroupsForKeyboard,toggleTreeModel}')(...Object.values(ctx))}
 }
 test('a full subseries toggles off and retains models outside the group',()=>{
  const a=app();assert.deepEqual(a.modelSelectionGroups.value.map(g=>g.models.map(m=>m.id)),[[40],[42],[43]])
@@ -46,7 +46,7 @@ test('keyboard navigation expands registered hidden choices before the select co
 
 test('combination hierarchy retains overlap, standalone members and searchable ancestors', () => {
  const a=app()
- a.modelSubseriesCombinations.value=[{name:'科研组合',sub_series:['URM']},{name:'完整组合',sub_series:['URM','非URM']}]
+ a.modelSubseriesDefinition.value={combinations:[{name:'科研组合',sub_series:['URM']},{name:'完整组合',sub_series:['URM','非URM']}]}
  const tree=a.modelSelectionTree.value
  assert.deepEqual(tree.map(section=>section.label),['科研组合','完整组合',undefined])
  assert.deepEqual(tree[2].groups[0].models.map(model=>model.id),[43])
@@ -60,7 +60,7 @@ test('combination hierarchy retains overlap, standalone members and searchable a
 
 test('overlapping branches register one option per model at a visible occurrence and share selection', () => {
  const a=app()
- a.modelSubseriesCombinations.value=[{name:'组合A',sub_series:['URM']},{name:'组合B',sub_series:['URM','非URM']}]
+ a.modelSubseriesDefinition.value={combinations:[{name:'组合A',sub_series:['URM']},{name:'组合B',sub_series:['URM','非URM']}]}
  const [first,second]=a.modelSelectionTree.value
  assert.equal(a.primaryModelGroups.value.size,3)
  assert.equal(a.primaryModelGroups.value.get(40),first.groups[0].key)
@@ -82,7 +82,7 @@ test('overlapping branches register one option per model at a visible occurrence
 test('compact names are the collapse controls and duplicate models do not register duplicate options', () => {
  assert.doesNotMatch(source,/展开机型|收起机型/)
  assert.match(source,/class="model-tree-heading" :aria-expanded="isModelGroupExpanded\(group\)"[\s\S]*?@click.stop="toggleModelGroup\(group\)"/)
- assert.match(source,/<el-option v-if="primaryModelGroups.get\(m.id\) === group.key"/)
+ assert.match(source,/<el-option v-else-if="primaryModelGroups.get\(m.id\) === group.key"/)
 })
 
 
@@ -96,7 +96,7 @@ test('combination count counts subseries identities rather than parent-series bu
 
 test('combinations start expanded while subseries and standalone unclassified models stay hidden', () => {
  const a=app()
- a.modelSubseriesCombinations.value=[{name:'组合',sub_series:['URM']}]
+ a.modelSubseriesDefinition.value={combinations:[{name:'组合',sub_series:['URM']}]}
  const [combo,standalone]=a.modelSelectionTree.value
  assert.equal(a.isModelGroupExpanded(combo),true)
  assert.equal(a.isModelGroupExpanded(combo.groups[0]),false)
@@ -110,7 +110,7 @@ test('combinations start expanded while subseries and standalone unclassified mo
  assert.equal(a.isModelGroupExpanded(other),true)
  a.modelFilterText.value='';assert.equal(a.isModelGroupExpanded(combo),false)
  a.toggleModelGroup(combo);assert.equal(a.isModelGroupExpanded(combo),true)
- a.modelSubseriesCombinations.value=[]
+ a.modelSubseriesDefinition.value={combinations:[]}
  assert.equal(a.modelSelectionTree.value[0].groups.some(group=>group.searchOnly),false)
  assert.match(source,/v-show="!group.searchOnly \|\| isModelGroupExpanded\(group\)"/)
 })
@@ -118,7 +118,7 @@ test('combinations start expanded while subseries and standalone unclassified mo
 
 test('a partial combination selects all and a full combination clears all its members across search', () => {
  const a=app()
- a.modelSubseriesCombinations.value=[{name:'全部',sub_series:['URM','非URM']}]
+ a.modelSubseriesDefinition.value={combinations:[{name:'全部',sub_series:['URM','非URM']}]}
  const section=a.modelSelectionTree.value[0]
  assert.equal(a.modelTreeSelectionLabel(section),'')
  assert.equal(a.modelTreeSelectionAction(section),'选中')
@@ -129,7 +129,7 @@ test('a partial combination selects all and a full combination clears all its me
  assert.equal(a.modelTreeSelectionAction(section),'选中')
  a.modelFilterText.value='科研'
  const filtered=a.filteredModelTree.value[0]
- assert.deepEqual(a.modelTreeSelectionIds(filtered),[40,42])
+ assert.deepEqual(a.modelTreeSelectionState(filtered).ids,[40,42])
  a.toggleModelTreeSelection(filtered)
  assert.deepEqual(a.tempSelectedModels.value,[99,40,42])
  assert.equal(a.modelTreeSelectionLabel(filtered),'✓ 已全选')
@@ -197,4 +197,23 @@ test('partial left-hand scope retains the real structure of a visible mixed comb
   const filtered = filterModelSelectionTree([mixed], 'Newer-Oversea')
   assert.deepEqual(filtered[0].groups[0].models.map(model => model.id), [2])
   assert.equal(filtered[0].groups[0].unavailable, true)
+})
+
+
+test('mixed selection status never treats unavailable models as selected', () => {
+  const a=app([
+    { seriesId: 10, seriesName: 'Older-China', models: [{ id:1, name:'VINNO 10', sub_series:['国内常规'] }] },
+    { seriesId: 30, seriesName: 'Earlier-Oversea', models: [{ id:3, name:'VINNO 10 CE', sub_series:['海外常规'] }] }
+  ])
+  a.modelSubseriesDefinition.value={...marketCatalog, combinations:marketCombinations}
+  a.modelFilterText.value='Newer-Oversea'
+  const mixed=a.filteredModelTree.value[0]
+  a.toggleModelTreeSelection(mixed.groups[0])
+  assert.deepEqual(a.tempSelectedModels.value,[99])
+  assert.deepEqual(a.matchingSelectableModelIds.value,[])
+
+  a.toggleModelTreeSelection(mixed)
+  assert.deepEqual(a.tempSelectedModels.value,[99,1,3])
+  assert.equal(a.modelTreeSelectionLabel(mixed),'已选 2/3')
+  assert.equal(a.modelTreeSelectionAction(mixed),'取消选中')
 })

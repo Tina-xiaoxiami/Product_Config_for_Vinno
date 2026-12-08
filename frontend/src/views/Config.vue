@@ -21,7 +21,7 @@
           <div class="select-all-wrapper" :class="{ 'hide-tags': tempSelectedModels.length === allModelsMap.size && allModelsMap.size > 0 }">
           <el-select
             v-model="tempSelectedModels"
-            :disabled="applyingModelGroup"
+            :disabled="applyingModelGroup || !configReady"
             multiple
             collapse-tags
             collapse-tags-tooltip
@@ -47,7 +47,7 @@
                 <el-button size="small" @click="selectAllModels" :disabled="allModelsMap.size === 0">全选</el-button>
                 <el-button size="small" @click="clearAllModels" :disabled="tempSelectedModels.length === 0">取消</el-button>
                 <el-button size="small" @click="invertModelSelection" :disabled="allModelsMap.size === 0">反选</el-button>
-                <el-button size="small" @click="selectMatchingModels" :disabled="!modelFilterText">选中匹配</el-button>
+                <el-button size="small" @click="selectMatchingModels" :disabled="!modelFilterText.trim() || !matchingSelectableModelIds.length">选中匹配</el-button>
               </div>
             </template>
             <div v-for="section in filteredModelTree" :key="section.key" class="model-tree-section">
@@ -70,13 +70,15 @@
                       <span>{{ group.label }}</span><small>{{ group.models.length }}</small>
                     </button>
                     <span v-if="modelTreeSelectionLabel(group)" class="model-tree-selection">{{ modelTreeSelectionLabel(group) }}</span>
-                    <el-button v-if="group.subseries" link type="primary" :aria-label="modelTreeSelectionAction(group) + '子系列 ' + group.label"
+                    <el-button v-if="group.subseries && !group.unavailable" link type="primary" :aria-label="modelTreeSelectionAction(group) + '子系列 ' + group.label"
                       :title="modelTreeSelectionAction(group) + '此子系列在当前系列范围内的全部机型（不受搜索影响）'"
                       :disabled="applyingModelGroup || reviewInteractionLocked" @click.stop="toggleModelTreeSelection(group)">{{ modelTreeSelectionAction(group) }}</el-button>
+                    <span v-else-if="group.unavailable" class="model-tree-unavailable">当前不可选</span>
                   </div>
                   <div v-show="isModelGroupExpanded(group)" class="subseries-model-options">
                     <template v-for="m in group.models" :key="m.id">
-                      <el-option v-if="primaryModelGroups.get(m.id) === group.key" :label="m.name" :value="m.id" />
+                      <li v-if="m.unavailable" role="option" aria-disabled="true" class="el-select-dropdown__item is-disabled">{{ m.name }}</li>
+                      <el-option v-else-if="primaryModelGroups.get(m.id) === group.key" :label="m.name" :value="m.id" />
                       <li v-else role="option" :aria-selected="tempSelectedModels.includes(m.id)" class="el-select-dropdown__item model-tree-duplicate" :class="{ 'is-selected': tempSelectedModels.includes(m.id) }"
                         tabindex="0" @click.stop="toggleTreeModel(m.id)" @keydown.enter.stop.prevent="toggleTreeModel(m.id)" @keydown.space.stop.prevent="toggleTreeModel(m.id)">
                         <span>{{ m.name }}</span><span v-if="tempSelectedModels.includes(m.id)" aria-hidden="true">✓</span>
@@ -1179,7 +1181,7 @@ const modelGroups = computed(() => {
 const modelFilterText = ref('')
 
 const modelSubseriesProblems = ref([])
-const modelSubseriesCombinations = ref([])
+const modelSubseriesDefinition = ref(null)
 const modelSelectionGroups = computed(() => modelGroups.value.flatMap(series => {
   const names = [...new Set(series.models.flatMap(model => model.sub_series || []))]
   if (!names.length) return [{ ...series, key: `${series.seriesId}:all`, label: series.seriesName }]
@@ -1188,7 +1190,10 @@ const modelSelectionGroups = computed(() => modelGroups.value.flatMap(series => 
   if (other.length) groups.push({ key: `${series.seriesId}:other`, label: `${series.seriesName} / 其他机型`, models: other })
   return groups
 }))
-const modelSelectionTree = computed(() => buildModelSelectionTree(modelSelectionGroups.value, modelSubseriesCombinations.value))
+const modelSelectionTree = computed(() => {
+  const definition = modelSubseriesDefinition.value
+  return buildModelSelectionTree(modelSelectionGroups.value, definition?.combinations, definition)
+})
 const filteredModelTree = computed(() => filterModelSelectionTree(modelSelectionTree.value, modelFilterText.value))
 const expandedModelGroupKeys = ref(new Set())
 const collapsedModelCombinationKeys = ref(new Set())
@@ -1210,22 +1215,23 @@ const expandModelGroupsForKeyboard = event => {
   }
 }
 // Resolve the full visible-series scope, not just search matches.
-const modelTreeSelectionIds = node => {
+const modelTreeSelectionModels = node => {
   const full = node.combination
     ? modelSelectionTree.value.find(section => section.key === node.key)
     : modelSelectionTree.value.flatMap(section => section.groups).find(group => group.key === node.key)
   const models = full?.combination ? full.groups.flatMap(group => group.models) : (full || node).models || []
-  return [...new Set(models.map(model => model.id))]
+  return [...new Map(models.map(model => [model.id, model])).values()]
 }
 const selectedTreeModelIds = computed(() => new Set(tempSelectedModels.value))
 const modelTreeSelectionState = node => {
-  const ids = modelTreeSelectionIds(node)
+  const models = modelTreeSelectionModels(node)
+  const ids = models.filter(model => !model.unavailable).map(model => model.id)
   const count = ids.filter(id => selectedTreeModelIds.value.has(id)).length
-  return { ids, count, complete: count > 0 && count === ids.length }
+  return { ids, count, total: models.length, complete: count > 0 && count === ids.length }
 }
 const modelTreeSelectionLabel = node => {
-  const { ids, count, complete } = modelTreeSelectionState(node)
-  return !count ? '' : complete ? '✓ 已全选' : `已选 ${count}/${ids.length}`
+  const { count, total } = modelTreeSelectionState(node)
+  return !count ? '' : count === total ? '✓ 已全选' : `已选 ${count}/${total}`
 }
 const modelTreeSelectionAction = node => modelTreeSelectionState(node).complete ? '取消选中' : '选中'
 const toggleModelTreeSelection = node => {
@@ -1244,6 +1250,9 @@ const toggleModelTreeSelection = node => {
 
 const primaryModelGroups = computed(() => primaryModelOccurrences(filteredModelTree.value, isModelGroupExpanded))
 const filteredModelGroups = computed(() => filteredModelTree.value.flatMap(section => section.groups))
+const matchingSelectableModelIds = computed(() => [...new Set(
+  filteredModelGroups.value.flatMap(group => group.models.filter(model => !model.unavailable).map(model => model.id))
+)])
 const toggleTreeModel = id => {
   if (applyingModelGroup.value || reviewInteractionLocked.value) return
   tempSelectedModels.value = tempSelectedModels.value.includes(id)
@@ -1259,13 +1268,13 @@ const loadModelCombinations = async () => {
   try {
     const data = await getSubseries()
     if (request === modelTreeRequest) {
-      modelSubseriesCombinations.value = data.combinations || []
+      modelSubseriesDefinition.value = data
       // Group application uses map identity for rollback; refresh on the next open if it is busy.
       if (!applyingModelGroup.value) allModelsMap.value = applySharedMemberships(allModelsMap.value, data.groups)
     }
   } catch {
     if (request === modelTreeRequest) {
-      modelSubseriesCombinations.value = []
+      modelSubseriesDefinition.value = null
       ElMessage.warning('子系列组合加载失败，暂按子系列显示，请重新打开重试')
     }
   }
@@ -2573,7 +2582,7 @@ const invertModelSelection = () => {
 const selectMatchingModels = () => {
   const q = modelFilterText.value.trim().toLowerCase()
   if (!q) return
-  const matched = [...new Set(filteredModelGroups.value.flatMap(group => group.models.map(model => model.id)))]
+  const matched = matchingSelectableModelIds.value
   if (matched.length > 0) {
     const current = new Set(tempSelectedModels.value)
     for (const id of matched) current.add(id)
@@ -4903,6 +4912,7 @@ onActivated(async () => {
 .model-tree-heading:focus-visible { outline:2px solid var(--el-color-primary); outline-offset:1px; }
 .model-tree-combination { flex:1; font-weight:600; padding:7px 0; }
 .model-tree-selection { flex-shrink:0; font-size:11px; color:var(--el-color-primary); }
+.model-tree-unavailable { flex-shrink:0; font-size:11px; color:var(--el-text-color-secondary); }
 .model-tree-group-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:0 12px; }
 .model-tree-group-heading .el-button { flex-shrink:0; }
 .model-tree-children { margin-left:12px; border-left:1px solid var(--el-border-color-lighter); }
