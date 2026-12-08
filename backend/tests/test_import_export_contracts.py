@@ -3,6 +3,7 @@
 import io
 import json
 import re
+from zipfile import ZipFile
 
 import openpyxl
 import pytest
@@ -11,6 +12,7 @@ from fastapi import HTTPException, UploadFile
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app.api import import_export
 from app.api.import_export import (
     ExportRequest,
     cleanup_duplicate_models,
@@ -1475,3 +1477,102 @@ async def test_multi_series_export_fails_as_a_whole_if_one_series_is_missing(db)
     with pytest.raises(HTTPException) as error:
         await export_excel(ExportRequest(series_id=1, series_ids=[1, 999]), db)
     assert error.value.status_code == 404
+
+
+
+@pytest.mark.asyncio
+async def test_export_in_original_format_changes_managed_values_only(db):
+    await _seed_config(db)
+    original = _workbook([("China", f"Former M//{SOURCE_UUID}")], values=["OLD", "=1+1", None, "DONE"])
+    sheet = original.active
+    sheet.freeze_panes = "F5"
+    sheet.column_dimensions["F"].width = 24
+    sheet.row_dimensions[5].height = 29
+    sheet["F5"].font = openpyxl.styles.Font(bold=True, color="FF123456")
+    sheet["E5"] = "English label before"
+    sheet["A6"] = "Optional peripherals"
+    sheet["A7"] = "Unknown historical row"
+    sheet["C7"] = "900"
+    sheet["F7"] = "HISTORICAL"
+    original.create_sheet("Notes")["A1"] = "Keep other sheets"
+    upload = _upload(original)
+    original_bytes = upload.file.getvalue()
+
+    response = await import_export.export_original_excel(upload, db)
+    assert "Export_SpecExcel_" in response.headers["content-disposition"]
+    assert response.headers["x-unmatched-config-rows"] == "1"
+    exported_bytes = await _response_bytes(response)
+    exported = openpyxl.load_workbook(io.BytesIO(exported_bytes))
+    assert exported.sheetnames == original.sheetnames
+    assert exported.active["F5"].value == "FINAL"
+    assert exported.active["G5"].value == "=1+1"
+    assert exported.active["H5"].value == "SELECT"
+    assert exported.active["E5"].value == "Feature"
+    assert exported.active["F7"].value == "HISTORICAL"
+    assert exported.active["F5"].font == sheet["F5"].font
+    assert exported.active.merged_cells.ranges == sheet.merged_cells.ranges
+    assert exported.active.freeze_panes == "F5"
+    assert exported.active.column_dimensions["F"].width == 24
+    assert exported.active.row_dimensions[5].height == 29
+    assert exported["Notes"]["A1"].value == "Keep other sheets"
+    with ZipFile(io.BytesIO(original_bytes)) as original_zip, ZipFile(io.BytesIO(exported_bytes)) as exported_zip:
+        assert exported_zip.namelist() == original_zip.namelist()
+        assert [
+            path for path in original_zip.namelist()
+            if original_zip.read(path) != exported_zip.read(path)
+        ] == ["xl/worksheets/sheet1.xml"]
+
+
+@pytest.mark.asyncio
+async def test_original_export_retains_multi_series_layout_and_clears_pending_deletions(db):
+    await _seed_config(db)
+    db.add_all([
+        ProductSeries(id=2, name="Overseas"),
+        ProductModel(id=2, series_id=2, name="Other", sort_order=0),
+        DraftBatch(id="pending", series_id=1, status="draft"),
+    ])
+    await db.flush()
+    db.add_all([
+        ConfigValue(item_id=1, model_id=2, final_config="OVERSEAS"),
+        ConfigDraft(series_id=1, batch_id="pending", item_id=1, model_id=1, change_type="delete"),
+    ])
+    await db.commit()
+    original = _workbook([("China", "M"), ("Overseas", "Other")], values=["OLD"] * 8)
+    response = await import_export.export_original_excel(_upload(original), db)
+    exported = openpyxl.load_workbook(io.BytesIO(await _response_bytes(response)))
+    assert list(exported.active.values)[0][5:10] == ("China", None, None, None, "Overseas")
+    assert [exported.active.cell(5, c).value for c in range(6, 14)] == [
+        None, None, None, None, "OVERSEAS", None, None, None,
+    ]
+    assert await db.scalar(select(ConfigValue.final_config).where(ConfigValue.model_id == 1)) == "FINAL"
+
+
+@pytest.mark.asyncio
+async def test_original_export_rejects_unknown_model_and_legacy_extension(db):
+    await _seed_config(db)
+    with pytest.raises(HTTPException, match="机型") as error:
+        await import_export.export_original_excel(_upload(_workbook([("China", "Unknown")])), db)
+    assert error.value.status_code == 422
+    with pytest.raises(HTTPException, match="XLSX") as error:
+        await import_export.export_original_excel(_upload(_workbook([("China", "M")]), "old.xls"), db)
+    assert error.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_current_view_export_omits_hidden_item_columns_and_keeps_display_order(db):
+    await _seed_config(db)
+    db.add(ConfigItem(id=2, category="Optional Features", row_index=6, ipn="200", rd_name="Second item"))
+    await db.commit()
+    response = await export_excel(ExportRequest(
+        series_id=1, model_ids="1", item_ids="2,1", visible_fields="selection_config",
+        visible_item_fields=["ipn"],
+    ), db)
+    exported = openpyxl.load_workbook(io.BytesIO(await _response_bytes(response)))
+    assert exported.active.max_column == 2
+    assert list(exported.active.values)[0] == ("IPN号", "China")
+    assert list(exported.active.values)[2] == (None, "选型类别")
+    assert list(exported.active.values)[-2:] == [("200", "-"), ("100", "SELECT")]
+    assert "Second item" not in repr(list(exported.active.values))
+    with pytest.raises(HTTPException, match="当前视图") as error:
+        await preview_import(_upload(exported), db)
+    assert error.value.status_code == 400
