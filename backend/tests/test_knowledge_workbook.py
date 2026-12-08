@@ -1,7 +1,9 @@
+from hashlib import sha256
 from io import BytesIO
 import sqlite3
 
 from openpyxl import load_workbook
+from pypdf import PdfWriter
 import pytest
 
 from test_knowledge_qa_api import TEST_QUERY_SCOPE, _client_for, _create_qa_database
@@ -73,6 +75,96 @@ async def test_roundtrip_edits_published_answer_and_queues_new_questions(tmp_pat
             assert stale.status_code == 409
             with sqlite3.connect(path) as db:
                 assert db.execute("SELECT count(*) FROM knowledge_questions").fetchone()[0] == 3
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_preview_revalidates_concurrent_revisions_and_leaves_other_rows_untouched(tmp_path):
+    path = tmp_path / "qa.db"
+    _create_qa_database(path)
+    client, engine = await _client_for(path)
+    try:
+        async with client:
+            for question in ("亮度如何调整？", "怎样导出检查报告？"):
+                asked = await client.post(ROOT + "/questions/ask", json={"question": question, "scope": TEST_QUERY_SCOPE})
+                result = await client.put(f'{ROOT}/questions/{asked.json()["question_id"]}/answer',
+                                          json={"answer_text": "正式答案", "change_note": "首次发布"})
+                assert result.status_code == 200, result.text
+            exported = await client.get(WORKBOOK, params={"status": "answered", "all_scopes": True})
+            files = {"file": ("qa.xlsx", edit(exported.content, [
+                ("问答档案", "C2", "拟修订甲"), ("问答档案", "C3", "拟修订乙"),
+            ]))}
+            report = (await client.post(WORKBOOK + "/preview", files=files)).json()
+            assert report["counts"]["update"] == 2, report
+            first, second = [f'{ROOT}/questions/{row["question_id"]}' for row in report["rows"]]
+            concurrent = await client.put(first + "/draft-answer", json={"answer_text": "系统内刚保存的草稿",
+                "expected_version": 1, "expected_draft_revision": 0, "change_note": "系统内修订"})
+            assert concurrent.status_code == 200, concurrent.text
+            result = await client.post(WORKBOOK + "/apply", files=files, data={"fingerprint": report["fingerprint"]})
+            assert result.status_code == 409, result.text
+            assert (await client.get(first)).json()["draft"]["answer_text"] == "系统内刚保存的草稿"
+            assert (await client.get(second)).json()["draft"] is None
+            current = await client.get(WORKBOOK, params={"status": "answered", "all_scopes": True})
+            sheet = load_workbook(BytesIO(current.content))["问答档案"]
+            assert [sheet[f'C{row}'].value for row in (2, 3)] == ["正式答案", "正式答案"]
+            edited = edit(current.content, [("问答档案", "C2", "改正式答案")])
+            conflict = (await client.post(WORKBOOK + "/preview", files={"file": ("qa.xlsx", edited)})).json()
+            assert conflict["rows"][0]["status"] == "conflict"
+            assert "待确认" in conflict["rows"][0]["message"]
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_export_pages_and_batch_intake_validates_original(tmp_path):
+    path = tmp_path / "qa.db"
+    pdf = tmp_path / "original.pdf"
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    writer.write(pdf)
+    digest = sha256(pdf.read_bytes()).hexdigest()
+    excerpt = "Import settings"
+    _create_qa_database(path)
+    client, engine = await _client_for(path)
+    try:
+        with sqlite3.connect(path) as db:
+            db.execute("UPDATE knowledge_documents SET file_path=?,sha256=? WHERE id=1", (str(pdf), digest))
+            db.execute("""INSERT INTO knowledge_document_extractions
+               (document_id,extractor_version,source_sha256,status,chunk_count) VALUES(1,'test',?,'completed',1)""", (digest,))
+            db.execute("""INSERT INTO knowledge_document_chunks
+                (document_id,chunk_index,page_number,source_ref,content,normalized_content,content_hash)
+                VALUES (1,0,1,'第1页',?,?,?)""", (excerpt, excerpt, sha256(excerpt.encode()).hexdigest()))
+        async with client:
+            asked = await client.post(ROOT + "/questions/ask", json={"question": "匹配条目0", "scope": TEST_QUERY_SCOPE})
+            overseas = dict(TEST_QUERY_SCOPE, country=None, market="overseas", product_model_id=903)
+            await client.post(ROOT + "/questions/ask", json={"question": "匹配条目海外", "scope": overseas})
+            with sqlite3.connect(path) as db:
+                key = db.execute("SELECT scope_key FROM knowledge_questions WHERE id=?", (asked.json()["question_id"],)).fetchone()[0]
+                db.executemany("INSERT INTO knowledge_questions(question_text,normalized_question,scope_key) VALUES(?,?,?)",
+                               [(f"匹配条目{i}", f"匹配条目{i}", key) for i in range(1, 205)] + [("无关条目", "无关条目", key)])
+            exported = await client.get(WORKBOOK, params={"workflow": "unanswered", "q": "匹配条目", **TEST_QUERY_SCOPE})
+            assert exported.status_code == 200, exported.text
+            assert load_workbook(BytesIO(exported.content))["问答档案"].max_row == 206
+            empty = await client.get(WORKBOOK, params={"workflow": "draft", **TEST_QUERY_SCOPE})
+            cells = [("批量提问", "A2", "如何导入预设？"), ("批量提问", "B2", 901),
+                     ("批量提问", "D2", "1.14.80"), ("批量提问", "E2", "使用设置菜单。")]
+            async def preview_page(page):
+                data = edit(empty.content, [*cells, ("批量提问", "F2", f"资料 1 | 1.14.80 | 第 {page} 页 | {digest}")])
+                files = {"file": ("qa.xlsx", data)}
+                return files, (await client.post(WORKBOOK + "/preview", files=files)).json()
+
+            _, bad = await preview_page(2)
+            assert bad["rows"][0]["status"] == "conflict"
+            files, good = await preview_page(1)
+            assert good["counts"]["new"] == 1, good
+            result = await client.post(WORKBOOK + "/apply", files=files, data={"fingerprint": good["fingerprint"]})
+            assert result.status_code == 200, result.text
+            neutral_scope = {key: value for key, value in TEST_QUERY_SCOPE.items() if key != "country"}
+            listed = await client.get(ROOT + "/questions", params={"workflow": "draft", **neutral_scope})
+            record = listed.json()["items"][0]
+            assert record["draft"]["source_versions"][0]["sha256"] == digest
+            assert record["draft"]["citations"][0]["source_ref"] == "PDF第1页"
     finally:
         await engine.dispose()
 

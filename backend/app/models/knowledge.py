@@ -135,6 +135,16 @@ class KnowledgeQuestion(Base):
     )
 
 
+class KnowledgeQuestionIntake(Base):
+    """Partial scope and research notes submitted on the batch question sheet."""
+
+    __tablename__ = "knowledge_question_intake"
+
+    question_id = Column(Integer, ForeignKey("knowledge_questions.id", ondelete="CASCADE"), primary_key=True)
+    scope_json = Column(Text, nullable=False)
+    missing_material = Column(Text, nullable=False, default="")
+
+
 class KnowledgeQuestionPhrasing(Base):
     """A confirmed alias or observed wording for a canonical question."""
 

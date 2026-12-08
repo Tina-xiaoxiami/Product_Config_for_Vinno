@@ -23,8 +23,9 @@
     </section>
     <ul v-if="unresolved.length">
       <li v-for="citation in unresolved" :key="citation.id">
-        {{ citation.document_title }} · {{ citation.source_ref }}
-        <a v-if="canViewUnverifiedOriginal(citation)" :href="citation.preview_url" target="_blank" rel="noopener noreferrer">查看原件</a>
+        {{ [citation.document_title, citation.document_version, citation.source_ref].filter(Boolean).join(' · ') }}
+        <a v-if="versionedOriginal(citation)" :href="versionedOriginal(citation)" target="_blank" rel="noopener noreferrer">查看引用版本</a>
+        <a v-else-if="canViewUnverifiedOriginal(citation)" :href="citation.preview_url" target="_blank" rel="noopener noreferrer">查看原件</a>
       </li>
     </ul>
   </div>
@@ -37,6 +38,12 @@ import { canViewUnverifiedOriginal } from '../utils/knowledgeCitation'
 
 const props = defineProps({ questionId: Number, version: Number, draftRevision: Number, citations: { type: Array, required: true } })
 const tables = ref([]), warnings = ref([]), loading = ref(false)
+function versionedOriginal(citation) {
+  const { document_id: id, version_id: hash, source_ref: locator } = citation
+  if (!Number.isSafeInteger(id) || id < 1 || !/^[0-9a-f]{64}$/.test(hash || '')) return ''
+  const page = /^(?:PDF)?第\s*([1-9]\d*)\s*页$/.exec(locator || '')?.[1]
+  return `/api/knowledge/documents/${id}/preview?version_id=${hash}${page ? `#page=${page}` : ''}`
+}
 const unresolved = computed(() => {
   const displayed = new Set(tables.value.flatMap(table => table.rows.flatMap(row => row.citation_ids)))
   return props.citations.filter(citation => !displayed.has(citation.id))
