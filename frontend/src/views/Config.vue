@@ -58,7 +58,9 @@
                 <span>{{ section.label }}</span><small>组合 · {{ section.subseriesCount }} 个子系列</small>
               </button>
                 <span v-if="modelTreeSelectionLabel(section)" class="model-tree-selection">{{ modelTreeSelectionLabel(section) }}</span>
-                <el-button link type="primary" :aria-label="'选中组合 ' + section.label" title="选中当前所属系列范围内此组合的全部机型（不受搜索影响）" :disabled="applyingModelGroup || reviewInteractionLocked" @click.stop="selectSubseriesModels(section)">选中</el-button>
+                <el-button link type="primary" :aria-label="modelTreeSelectionAction(section) + '组合 ' + section.label"
+                  :title="modelTreeSelectionAction(section) + '此组合在当前系列范围内的全部机型（不受搜索影响）'"
+                  :disabled="applyingModelGroup || reviewInteractionLocked" @click.stop="toggleModelTreeSelection(section)">{{ modelTreeSelectionAction(section) }}</el-button>
               </div>
               <div v-show="!section.combination || isModelGroupExpanded(section)" :class="{ 'model-tree-children': section.combination }">
                 <div v-for="group in section.groups" :key="group.key" v-show="!group.searchOnly || isModelGroupExpanded(group)">
@@ -68,7 +70,9 @@
                       <span>{{ group.label }}</span><small>{{ group.models.length }}</small>
                     </button>
                     <span v-if="modelTreeSelectionLabel(group)" class="model-tree-selection">{{ modelTreeSelectionLabel(group) }}</span>
-                    <el-button v-if="group.subseries" link type="primary" :aria-label="'选中子系列 ' + group.label" title="选中当前所属系列范围内此子系列的全部机型（不受搜索影响）" :disabled="applyingModelGroup || reviewInteractionLocked" @click.stop="selectSubseriesModels(group)">选中</el-button>
+                    <el-button v-if="group.subseries" link type="primary" :aria-label="modelTreeSelectionAction(group) + '子系列 ' + group.label"
+                      :title="modelTreeSelectionAction(group) + '此子系列在当前系列范围内的全部机型（不受搜索影响）'"
+                      :disabled="applyingModelGroup || reviewInteractionLocked" @click.stop="toggleModelTreeSelection(group)">{{ modelTreeSelectionAction(group) }}</el-button>
                   </div>
                   <div v-show="isModelGroupExpanded(group)" class="subseries-model-options">
                     <template v-for="m in group.models" :key="m.id">
@@ -1210,15 +1214,28 @@ const modelTreeSelectionIds = node => {
   const models = full?.combination ? full.groups.flatMap(group => group.models) : (full || node).models || []
   return [...new Set(models.map(model => model.id))]
 }
-const modelTreeSelectionLabel = node => {
+const selectedTreeModelIds = computed(() => new Set(tempSelectedModels.value))
+const modelTreeSelectionState = node => {
   const ids = modelTreeSelectionIds(node)
-  const selected = new Set(tempSelectedModels.value)
-  const count = ids.filter(id => selected.has(id)).length
-  return !count ? '' : count === ids.length ? '✓ 已全选' : `已选 ${count}/${ids.length}`
+  const count = ids.filter(id => selectedTreeModelIds.value.has(id)).length
+  return { ids, count, complete: count > 0 && count === ids.length }
 }
-const selectSubseriesModels = group => {
+const modelTreeSelectionLabel = node => {
+  const { ids, count, complete } = modelTreeSelectionState(node)
+  return !count ? '' : complete ? '✓ 已全选' : `已选 ${count}/${ids.length}`
+}
+const modelTreeSelectionAction = node => modelTreeSelectionState(node).complete ? '取消选中' : '选中'
+const toggleModelTreeSelection = node => {
   if (applyingModelGroup.value || reviewInteractionLocked.value) return
-  tempSelectedModels.value = [...new Set([...tempSelectedModels.value, ...modelTreeSelectionIds(group)])]
+  const { ids, complete } = modelTreeSelectionState(node)
+  if (!ids.length) return
+
+  const selected = new Set(selectedTreeModelIds.value)
+  for (const id of ids) {
+    if (complete) selected.delete(id)
+    else selected.add(id)
+  }
+  tempSelectedModels.value = [...selected]
   applyModelSelection()
 }
 
