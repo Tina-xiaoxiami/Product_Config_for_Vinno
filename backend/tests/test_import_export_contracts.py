@@ -2,6 +2,7 @@
 
 import io
 import json
+import re
 
 import openpyxl
 import pytest
@@ -763,7 +764,10 @@ async def test_export_accepts_chinese_series_names_in_download_headers(db):
     response = await export_excel(ExportRequest(series_id=1), db)
     header = response.headers['content-disposition']
     header.encode('ascii')
-    assert '回归测试-国内' in unquote(header)
+    assert re.fullmatch(
+        r"attachment; filename\*=UTF-8''Export_SpecExcel_回归测试-国内_\d{14}\.xlsx",
+        unquote(header),
+    )
 
 
 @pytest.mark.asyncio
@@ -1434,8 +1438,10 @@ async def test_multi_series_export_archives_shared_single_series_workbooks(db):
     ), db)
     assert response.media_type == "application/zip"
     archive = zipfile.ZipFile(io.BytesIO(await _response_bytes(response)))
-    assert len(archive.namelist()) == 2
-    assert all("/" not in name and "\\" not in name for name in archive.namelist())
+    assert archive.namelist() == [
+        "Export_SpecExcel_1_China.xlsx",
+        "Export_SpecExcel_2_Oversea_Scope.xlsx",
+    ]
     workbooks = [openpyxl.load_workbook(io.BytesIO(archive.read(name))) for name in archive.namelist()]
     assert [workbook.active.cell(1, 6).value for workbook in workbooks] == ["China", "Oversea/Scope"]
     assert [workbook.active.cell(6, 6).value for workbook in workbooks] == ["FINAL", "OTHER"]
