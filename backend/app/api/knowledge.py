@@ -3,8 +3,9 @@
 import asyncio
 from pathlib import Path
 import mimetypes
+from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,6 +21,8 @@ from app.services.knowledge_answer_review import (
     KnowledgeAnswerReviewUnavailable, review_answer,
 )
 from app.services.knowledge_scope import KnowledgeScopeError, KnowledgeScopeUnavailable, a_only_question, infer_question_scope, resolve_query_scope
+from app.services.knowledge_workbook import (MAX_UPLOAD_BYTES, XLSX_MEDIA_TYPE, KnowledgeWorkbookConflict,
+    KnowledgeWorkbookError, apply_workbook, build_workbook, export_workbook, parse_workbook, preview_workbook)
 from app.schemas.knowledge import (
     DataReviewBatchConfirmRequest,
     DataReviewBatchConfirmResult,
@@ -308,6 +311,62 @@ async def get_knowledge_questions(
     except KnowledgeScopeError as exc:
         raise HTTPException(status_code=503 if isinstance(exc, KnowledgeScopeUnavailable) else 422, detail=str(exc)) from exc
     return KnowledgeQuestionList(items=items, total=total, skip=skip, limit=limit)
+
+
+@router.get('/questions/workbook')
+async def download_knowledge_workbook(
+    status: str | None = Query(None, pattern='^(pending|answered)$'),
+    q: str | None = Query(None, max_length=200),
+    country: str | None = Query(None, max_length=10),
+    market: str | None = Query(None, pattern='^(domestic|overseas)$'),
+    product_model_id: int | None = Query(None, gt=0),
+    software_version: str | None = Query(None, max_length=80),
+    workflow: str | None = Query(None, pattern='^(draft|unanswered)$'),
+    all_scopes: bool = False,
+    managed: bool = True,
+    db: AsyncSession = Depends(get_db),
+):
+    scope = {'country': country, 'market': market, 'product_model_id': product_model_id, 'software_version': software_version}
+    try:
+        items = await export_workbook(db, status=status, query=q, scope=scope if any(scope.values()) else None,
+                                      workflow=workflow, all_scopes=all_scopes, managed=managed)
+        content = await asyncio.to_thread(build_workbook, items)
+    except (KnowledgeScopeError, KnowledgeWorkbookError) as exc:
+        raise HTTPException(422, detail=str(exc)) from exc
+    return Response(content, media_type=XLSX_MEDIA_TYPE, headers={
+        'Content-Disposition': f"attachment; filename*=UTF-8''{quote('知识库问答与批量提问.xlsx')}",
+        'Cache-Control': 'no-store',
+    })
+
+
+async def _knowledge_upload(file):
+    if not (file.filename or '').lower().endswith('.xlsx'):
+        raise HTTPException(422, detail='请选择 Excel 工作簿（.xlsx）')
+    data = await file.read(MAX_UPLOAD_BYTES + 1)
+    if not data or len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(422, detail='工作簿为空或超过 16 MB')
+    return await asyncio.to_thread(parse_workbook, data), data
+
+
+@router.post('/questions/workbook/preview')
+async def preview_knowledge_workbook(file: UploadFile = File(...), db: AsyncSession = Depends(get_db)):
+    try:
+        rows, data = await _knowledge_upload(file)
+        return await preview_workbook(db, rows, data)
+    except (KnowledgeWorkbookError, KnowledgeQaError) as exc:
+        raise HTTPException(422, detail=str(exc)) from exc
+
+
+@router.post('/questions/workbook/apply')
+async def import_knowledge_workbook(file: UploadFile = File(...), fingerprint: str = Form(..., pattern='^[0-9a-f]{64}$'),
+                                    db: AsyncSession = Depends(get_db)):
+    try:
+        rows, data = await _knowledge_upload(file)
+        return await apply_workbook(db, rows, data, fingerprint)
+    except (KnowledgeWorkbookConflict, KnowledgeQaError) as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+    except KnowledgeWorkbookError as exc:
+        raise HTTPException(422, detail=str(exc)) from exc
 
 
 @router.post("/questions/{question_id}/review", response_model=KnowledgeQuestionItem)

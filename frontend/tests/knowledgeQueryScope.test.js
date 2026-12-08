@@ -15,6 +15,7 @@ function setup() {
     qaTotal: { value: 0 }, qaPage: { value: 1 }, qaPageSize: { value: 100 }, qaSearch: { value: '' }, qaEvidenceFilter: { value: 'all' },
     nextTick: fn => fn(), updateQaTableHeight() {},
     knowledgeScopePayload, knowledgeScopeFingerprint,
+    computed: callback => ({ get value() { return callback() } }),
     askKnowledgeQuestion: payload => new Promise(resolve => asks.push({ payload, resolve })),
     getKnowledgeQuestions: params => new Promise(resolve => queues.push({ params, resolve })),
     ElMessage: { warning: text => warnings.push(text), error() {}, info() {} }

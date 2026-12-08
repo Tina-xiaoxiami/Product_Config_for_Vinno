@@ -173,6 +173,7 @@
           <div class="qa-table-toolbar">
             <el-radio-group v-model="qaStatus" size="small" aria-label="问答发布状态" @change="searchQaQuestions">
               <el-radio-button value="draft">草稿</el-radio-button>
+              <el-radio-button value="unanswered">待补答案</el-radio-button>
               <el-radio-button value="answered">已发布</el-radio-button>
               <el-radio-button value="judgement">需要我判断</el-radio-button>
             </el-radio-group>
@@ -184,6 +185,7 @@
             <el-input v-model="qaSearch" size="small" clearable placeholder="搜索问题" aria-label="搜索问答问题" @keyup.enter="searchQaQuestions" @clear="searchQaQuestions" />
             <el-button size="small" @click="searchQaQuestions">查询</el-button>
             <el-button v-if="qaSearch" size="small" @click="clearQaFilters">清除筛选</el-button>
+            <KnowledgeQuestionWorkbook v-if="qaStatus !== 'judgement'" :filters="qaWorkbookFilters" @saved="onWorkbookSaved" />
             <span class="qa-total">共 {{ qaStatus === 'judgement' ? visibleDecisions.length : qaTotal }} 条</span>
             <TableColumnSettings v-if="qaStatus !== 'judgement'" :model-value="qaColumnLayout" :defaults="QA_COLUMNS" @update:model-value="applyQaColumnLayout" />
           </div>
@@ -208,13 +210,15 @@
               <template #default="{ row }">
                 <div class="qa-expanded-answer" data-testid="qa-answer-full">
                   <KnowledgeAnswerBody :text="answerDisplayText(queueAnswer(row)) || '此问题尚未填写答案。'" compact>
-                    <template v-if="row.scope || row.draft?.source_versions?.length || row.answer?.citations?.length || queueAnswer(row)?.change_note || row.evidence_review?.latest" #sources>
+                    <template v-if="row.scope || row.intake || row.draft?.source_versions?.length || row.answer?.citations?.length || queueAnswer(row)?.change_note || row.evidence_review?.latest" #sources>
                       <div v-if="row.scope" class="qa-expanded-note">{{ knowledgeScopeLabel(row.scope) }}</div>
-                      <KnowledgeDraftCitations v-if="row.status === 'pending' && row.draft?.source_versions?.length"
+                      <div v-else-if="row.intake?.scope" class="qa-expanded-note">{{ knowledgeScopeLabel(row.intake.scope) }}</div>
+                      <div v-if="row.intake?.missing_material" class="qa-expanded-note">缺件 {{ row.intake.missing_material }}</div>
+                      <KnowledgeDraftCitations v-if="queueAnswer(row) === row.draft && row.draft?.source_versions?.length"
                         :question-id="row.id" :draft-revision="row.draft.revision" :citations="draftSourceCitations(row.draft)" />
                       <KnowledgeDraftCitations v-else-if="row.answer?.citations?.length && row.answer.review_status === 'draft'"
                         :question-id="row.id" :version="row.answer.version" :citations="row.answer.citations" />
-                      <el-button v-for="citation in row.answer?.review_status !== 'draft' ? row.answer?.citations : []"
+                      <el-button v-for="citation in queueAnswer(row) === row.answer && row.answer?.review_status !== 'draft' ? row.answer?.citations : []"
                         :key="citation.id" size="small" link type="primary" @click="openCitation(citation)">
                         {{ citation.document_title }} {{ citation.source_ref }}
                       </el-button>
@@ -227,7 +231,7 @@
             </el-table-column>
             <el-table-column v-for="column in qaVisibleColumns" :key="column.key" :prop="column.key" :label="column.label" :width="column.width" :min-width="30" :fixed="column.fixed ? 'left' : false">
               <template #default="{ row }">
-                <div v-if="column.key === 'answer'" class="qa-answer-cell"><p data-testid="qa-answer-preview" class="qa-answer-preview">{{ answerPreviewText(queueAnswer(row)) || '尚无答案' }}</p><el-button v-if="row.answer || row.draft" size="small" link type="primary" @click="qaTable?.toggleRowExpansion(row)">全文</el-button></div>
+                <div v-if="column.key === 'answer'" class="qa-answer-cell"><p data-testid="qa-answer-preview" class="qa-answer-preview">{{ answerPreviewText(queueAnswer(row)) || row.intake?.missing_material || '尚无答案' }}</p><el-button v-if="row.answer || row.draft || row.intake" size="small" link type="primary" @click="qaTable?.toggleRowExpansion(row)">全文</el-button></div>
                 <el-tag v-else-if="column.key === 'evidence_review'" size="small" :type="row.evidence_review?.status === 'needs_review' ? 'warning' : 'info'" effect="plain">{{ answerReviewLabel(row) }}</el-tag>
                 <span v-else-if="column.key === 'version'">{{ row.answer && row.answer.review_status !== 'draft' ? `v${row.answer.version}` : '—' }}<span v-if="row.draft || row.answer?.review_status === 'draft'"> · 草稿</span></span>
                 <span v-else>{{ column.key === 'question_text' ? queueQuestionText(row) : row[column.key] }}</span>
@@ -275,7 +279,8 @@
           <span v-if="answerForm.display_question_text && answerForm.display_question_text !== answerForm.question_text">{{ questionDisplayText(answerForm) }}</span>
         </el-form-item>
         <el-form-item label="适用范围">
-          <span>{{ knowledgeScopeLabel(answerForm.scope) }}</span>
+          <span>{{ knowledgeScopeLabel(answerForm.scope || answerForm.intake?.scope) || '范围待核实' }}</span>
+          <p v-if="answerForm.intake?.missing_material">缺件 {{ answerForm.intake.missing_material }}</p>
         </el-form-item>
         <el-form-item label="草稿答案" required>
           <el-input v-model="answerForm.answer_text" type="textarea" :rows="5" maxlength="20000" show-word-limit />
@@ -382,6 +387,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Delete, Plus, Search } from '@element-plus/icons-vue'
 import TableColumnSettings from '../components/TableColumnSettings.vue'
 import KnowledgeAnswerReviewDialog from '../components/KnowledgeAnswerReviewDialog.vue'
+import KnowledgeQuestionWorkbook from '../components/KnowledgeQuestionWorkbook.vue'
 import { QA_COLUMNS, answerReviewLabel, canDeletePendingQuestion } from '../utils/knowledgeAnswerReview'
 import { loadColumnLayout, saveColumnLayout, normalizeColumnLayout } from '../utils/tableColumnLayout'
 import {
@@ -504,6 +510,7 @@ const removePendingQuestion = async row => {
 }
 const onAnswerReviewSaved = async () => { qaPage.value = 1; await loadQaQuestions() }
 const searchQaQuestions = () => { qaPage.value = 1; loadQaQuestions() }
+const onWorkbookSaved = () => searchQaQuestions()
 const clearQaFilters = () => { qaSearch.value = ''; searchQaQuestions() }
 const updateQaTableHeight = () => { if (qaTableArea.value) qaTableHeight.value = Math.max(260, window.innerHeight - Math.max(0, qaTableArea.value.getBoundingClientRect().top) - 80) }
 let qaResizeObserver
@@ -588,9 +595,20 @@ const askQuestion = async () => {
   }
 }
 
+const qaWorkbookFilters = computed(() => {
+  const scope = knowledgeScopePayload(qaScope)
+  const mode = qaQueueMode.value
+  if (mode === 'selected' && !scope) return null
+  return {
+    managed: true,
+    ...(qaStatus.value === 'answered' ? { status: 'answered' } : { workflow: qaStatus.value }),
+    ...(qaSearch.value.trim() ? { q: qaSearch.value.trim() } : {}),
+    ...(mode === 'selected' ? scope : mode === 'all' ? { all_scopes: true } : {})
+  }
+})
+
 const loadQaQuestions = async () => {
   const requestId = ++qaQueueRequestId
-  const scope = knowledgeScopePayload(qaScope)
   const mode = qaQueueMode.value
   const status = qaStatus.value
   const fingerprint = knowledgeScopeFingerprint(qaScope)
@@ -606,12 +624,9 @@ const loadQaQuestions = async () => {
       }
       return
     }
-    if (mode === 'selected' && !scope) return
+    if (!qaWorkbookFilters.value) return
     const result = await getKnowledgeQuestions({
-      limit: qaPageSize.value, skip: (qaPage.value - 1) * qaPageSize.value, managed: true,
-      ...(status === 'draft' ? { workflow: 'draft' } : { status: 'answered' }),
-      ...(qaSearch.value.trim() ? { q: qaSearch.value.trim() } : {}),
-      ...(mode === 'selected' ? scope : mode === 'all' ? { all_scopes: true } : {})
+      ...qaWorkbookFilters.value, limit: qaPageSize.value, skip: (qaPage.value - 1) * qaPageSize.value,
     })
     if (requestId !== qaQueueRequestId || mode !== qaQueueMode.value || fingerprint !== knowledgeScopeFingerprint(qaScope)) return
     qaQuestions.value = result.items || []
@@ -643,11 +658,14 @@ const insertAnswerTable = () => {
   answerPreviewVisible.value = true
 }
 let answerDialogSessionId = 0
-const queueQuestionText = row => row.status === 'pending' && row.draft ? row.draft.question_text : questionDisplayText(row)
-const queueAnswer = row => row.status === 'pending' && row.draft ? row.draft : row.answer
+const queueQuestionText = row => qaStatus.value === 'draft' && row.draft ? row.draft.question_text : questionDisplayText(row)
+const queueAnswer = row => qaStatus.value === 'draft' && row.draft ? row.draft : row.answer
 const draftSourceCitations = draft => (draft?.source_versions || []).map((source, index) => ({
   id: index + 1,
+  document_id: source.document_id,
   document_title: source.file_name,
+  version_id: source.sha256,
+  document_version: source.version,
   source_ref: source.source_ref
 }))
 const citationInput = citation => ({
@@ -671,6 +689,7 @@ const openAnswerDialog = async (question) => {
     question_text: draft?.question_text ?? question.question_text,
     display_question_text: question.display_question_text,
     scope: question.scope || null,
+    intake: question.intake || null,
     version: question.answer?.version || 0,
     draft_revision: draft?.revision || 0,
     source_changed: draft?.source_changed || false,

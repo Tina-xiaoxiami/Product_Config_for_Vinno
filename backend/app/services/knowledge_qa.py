@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from difflib import SequenceMatcher
+import json
 import re
 import unicodedata
 
@@ -195,6 +196,12 @@ async def get_question(session: AsyncSession, question_id: int, *, name_context:
     displayed_question, displayed_answer, bindings = context.question(question.question_text, answer['answer_text'] if answer else '')
     if answer:
         answer['display_answer_text'] = displayed_answer
+    intake = None
+    if await drafts._has_table(session, 'knowledge_question_intake'):
+        entry = (await session.execute(text('SELECT scope_json,missing_material FROM knowledge_question_intake WHERE question_id=:id'),
+                                       {'id': question_id})).one_or_none()
+        if entry:
+            intake = {'scope': json.loads(entry.scope_json), 'missing_material': entry.missing_material}
     return {
         "id": int(question.id),
         "question_text": question.question_text,
@@ -207,6 +214,7 @@ async def get_question(session: AsyncSession, question_id: int, *, name_context:
         "answer": answer,
         "draft": edit if edit and edit["published_version"] is None else None,
         "scope": stored_scope(question.scope_key),
+        "intake": intake,
         "evidence_review": await evidence_review_summary(session, question_id),
     }
 
@@ -324,6 +332,8 @@ async def delete_pending_question(
             await session.execute(text("DELETE FROM knowledge_answer_revisions WHERE answer_id=:id"), params)
             await session.execute(text("DELETE FROM knowledge_answers WHERE id=:id"), params)
         await drafts.remove_edits(session, question_id)
+        if await drafts._has_table(session, 'knowledge_question_intake'):
+            await session.execute(text('DELETE FROM knowledge_question_intake WHERE question_id=:id'), {'id': question_id})
         await session.execute(text("DELETE FROM knowledge_question_phrasings WHERE question_id=:id"), {"id": question_id})
         await session.execute(text("DELETE FROM knowledge_questions WHERE id=:id"), {"id": question_id})
         await session.commit()
@@ -365,9 +375,10 @@ async def _checked_question_text(session: AsyncSession, question: dict, value: s
 async def save_answer_draft(
     session: AsyncSession, question_id: int | None, *, expected_version: int, expected_draft_revision: int,
     question_text: str | None, answer_text: str, change_note: str,
-    alias_questions: list[str] | None, citations: list[dict] | None, new_scope: dict | None = None,
+    alias_questions: list[str] | None, citations: list[dict] | None, new_scope: dict | None = None, commit: bool = True,
 ) -> dict | None:
-    await session.execute(text("BEGIN IMMEDIATE"))
+    if commit:
+        await session.execute(text("BEGIN IMMEDIATE"))
     try:
         if question_id is None:
             resolved = await resolve_query_scope(session, new_scope)
@@ -376,7 +387,8 @@ async def save_answer_draft(
             question_id = await ensure_question(session, question_text, scope_key(resolved), count_ask=False)
         question = await get_question(session, question_id)
         if question is None:
-            await session.rollback()
+            if commit:
+                await session.rollback()
             return None
         answer = question["answer"] or {}
         previous = question["draft"] or {}
@@ -396,10 +408,12 @@ async def save_answer_draft(
         payload["source_versions"] = await drafts.capture_sources(session, payload["citations"])
         await drafts.append_edit(session, question_id, payload)
         item = await get_question(session, question_id)
-        await session.commit()
+        if commit:
+            await session.commit()
         return item
     except Exception:
-        await session.rollback()
+        if commit:
+            await session.rollback()
         raise
 
 
@@ -638,17 +652,28 @@ async def list_questions(
     name_context = await load_name_context(session)
     matched_ids = []
     if cleaned_query:
-        search_rows = (await session.execute(text("""
-            SELECT q.id,q.question_text,a.answer_text,
+        working_join = ""
+        question_field, answer_field = 'NULL', 'NULL'
+        if await drafts._has_table(session, 'knowledge_answer_draft_edits'):
+            working_join = """LEFT JOIN knowledge_answer_draft_edits edit ON edit.id=(
+                SELECT id FROM knowledge_answer_draft_edits e WHERE e.question_id=q.id
+                AND (e.published_version IS NULL OR e.published_version>0) ORDER BY id DESC LIMIT 1)
+                AND edit.published_version IS NULL"""
+            question_field = "json_extract(edit.payload_json,'$.question_text')"
+            answer_field = "json_extract(edit.payload_json,'$.answer_text')"
+        search_rows = (await session.execute(text(f"""
+            SELECT q.id,q.question_text,a.answer_text,{question_field} AS draft_question,{answer_field} AS draft_answer,
                    (SELECT group_concat(p.phrasing_text, CHAR(10)) FROM knowledge_question_phrasings p WHERE p.question_id=q.id) AS phrasings
             FROM knowledge_questions q LEFT JOIN knowledge_answers a ON a.question_id=q.id
+            {working_join}
         """))).mappings()
         displayed_query, _ = name_context.project(cleaned_query)
         needles = {cleaned_query.casefold(), displayed_query.casefold()}
         for row in search_rows:
             displayed_question, displayed_answer, _ = name_context.question(row['question_text'], row['answer_text'] or '')
             if any(needle in str(value or '').casefold() for needle in needles for value in
-                   (row['question_text'], row['answer_text'], row['phrasings'], displayed_question, displayed_answer)):
+                   (row['question_text'], row['answer_text'], row['phrasings'], row['draft_question'], row['draft_answer'],
+                    displayed_question, displayed_answer)):
                 matched_ids.append(int(row['id']))
         params['matched_ids'] = matched_ids
     filters = f"""

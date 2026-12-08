@@ -177,6 +177,7 @@ class KnowledgeQuestionItem(BaseModel):
     answer: KnowledgeAnswerItem | None = None
     draft: dict | None = None
     scope: dict | None = None
+    intake: dict | None = None
     evidence_review: dict | None = None
 
 
