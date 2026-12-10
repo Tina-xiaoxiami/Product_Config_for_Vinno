@@ -24,7 +24,7 @@ function formatIncludes(includes, tender, apps, knownApps) {
   const tenderNames = new Set(tender.map(nameKey))
   const allowed = includes.filter(name => visible.has(nameKey(name)))
   const regular = allowed.filter(name => !tenderNames.has(nameKey(name)))
-  const bid = allowed.filter(name => tenderNames.has(nameKey(name)))
+  const bid = tender.filter(name => visible.has(nameKey(name)) || !known.has(nameKey(name)))
   return [regular.length && '仅支持：' + regular.join('、'), bid.length && '仅招标：' + bid.join('、')]
     .filter(Boolean).join(' / ') || '当前应用范围无支持项'
 }

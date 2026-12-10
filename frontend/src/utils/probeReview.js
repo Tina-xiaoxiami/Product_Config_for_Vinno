@@ -16,7 +16,7 @@ export function reviewMaterialOptions(document, catalog) {
     for (const v of members.length ? members : [null]) {
       const identity = p.id + ':' + (v?.id || 0)
       if (p.selectable === false && !present.has(identity)) continue
-      const key = probePhysicalKey(p.id, v, v?.id)
+      const key = v && !v.ipn && !v.internal_model ? identity : probePhysicalKey(p.id, v, v?.id)
       const option = groups.get(key) || {key, identities:[], present:[], probe:p.name, internal:v?.internal_model || '', ipn:v?.ipn || '', notes:v?.notes || ''}
       option.identities.push(identity)
       if (present.has(identity)) option.present.push(identity)
@@ -50,6 +50,13 @@ export function completeReview(document, item, keys) {
   const rows = document.rows.filter(r => targetKeys.has(probeRuleKey(r)))
   if (!rows.length || rows.length !== targetKeys.size || rows.some(r => !['supported','conditional','unsupported'].includes(r.current_status))) {
     throw new Error('请为所选物料确认现状后再完成核对')
+  }
+  const rules = rows.map(row => JSON.stringify([
+    row.current_status,
+    ...['current_includes', 'current_excludes', 'current_tender'].map(key => [...new Set(row[key] || [])].sort()),
+  ]))
+  if (new Set(rules).size !== 1) {
+    throw new Error('合并物料的现状或应用条件不一致，请显式选定需要统一的字段')
   }
   const reference = '核对依据：' + item.probe + ' · ' + item.source
   for (const row of rows) {

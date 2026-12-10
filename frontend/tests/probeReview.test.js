@@ -29,3 +29,19 @@ test('pending resolution cannot clear issue; confirmed decision preserves source
   assert.match(copy.rows[0].notes,/历史.*总表!D3/s)
   assert.equal(copy.rows[1].current_status,'pending')
 })
+
+test('a merged cell cannot close while its physical records disagree on status or application rules', () => {
+  const keys = ['1:11:7','1:12:7']
+  const base = structuredClone(doc)
+  for (const row of base.rows) Object.assign(row, {current_status:'conditional', current_includes:['B','A'], current_excludes:[], current_tender:['X']})
+  for (const patch of [{current_status:'unsupported'}, {current_includes:['A']}, {current_excludes:['B']}, {current_tender:[]}]) {
+    const copy = structuredClone(base)
+    Object.assign(copy.rows[1], patch)
+    assert.throws(()=>completeReview(copy, copy.review_items[0], keys), /不一致/)
+    assert.equal(copy.review_items.length, 1)
+    assert.equal(copy.rows[0].notes, undefined)
+  }
+  base.rows[1].current_includes=['A','B','A']
+  completeReview(base, base.review_items[0], keys)
+  assert.equal(base.review_items.length, 0)
+})
