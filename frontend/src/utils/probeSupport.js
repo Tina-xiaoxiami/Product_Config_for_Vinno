@@ -9,14 +9,32 @@ export function expandCombinedName(name) {
 export function parseProbeExcludes(value) {
   if (typeof value === 'string') { try { value = JSON.parse(value) } catch { value = null } }
   if (Array.isArray(value)) return { excludes: value, tender: [] }
-  return { excludes: value?.excludes || [], tender: value?.tender || [] }
+  return { excludes: value?.excludes || [], tender: value?.tender || [], ...(value?.includes?.length ? {includes: value.includes} : {}) }
 }
 
-export function formatProbeSupport({ status, apps = [], excludes = [], tender = [], mode = 'auto' }) {
+function nameKey(value) {
+  return value.normalize('NFKC').trim().toLowerCase()
+}
+
+function formatIncludes(includes, tender, apps, knownApps) {
+  const known = new Set(knownApps.map(nameKey))
+  const unknown = includes.filter(name => !known.has(nameKey(name)))
+  if (unknown.length) return '待核对限定应用：' + unknown.join('、')
+  const visible = new Set(apps.map(nameKey))
+  const tenderNames = new Set(tender.map(nameKey))
+  const allowed = includes.filter(name => visible.has(nameKey(name)))
+  const regular = allowed.filter(name => !tenderNames.has(nameKey(name)))
+  const bid = allowed.filter(name => tenderNames.has(nameKey(name)))
+  return [regular.length && '仅支持：' + regular.join('、'), bid.length && '仅招标：' + bid.join('、')]
+    .filter(Boolean).join(' / ') || '当前应用范围无支持项'
+}
+
+export function formatProbeSupport({ status, apps = [], knownApps = apps, includes = [], excludes = [], tender = [], mode = 'auto' }) {
   if (status === 'pending') return '待确认'
   if (status === 'mixed') return '存在差异'
   if (status === 'not_applicable') return '不适用'
   if (!status || status === 'unsupported') return '—'
+  if (includes.length) return formatIncludes(includes, tender, apps, knownApps ?? apps)
   const excluded = excludes.flatMap(expandCombinedName)
   const tenderApps = tender.flatMap(expandCombinedName)
   const unknown = excluded.filter(name => !apps.includes(name))

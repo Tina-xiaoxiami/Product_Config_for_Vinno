@@ -26,7 +26,8 @@ export function newProbeMaterialRows(probeKey, catalog) {
     const template = catalog.templates?.find(t => t.category_id === probe.category_id && t.feature_id === feature.id)
     const applications = parseProbeExcludes(template?.default_excludes)
     return {probe_model_id:probeId, variant_id:variantId||null, feature_id:feature.id,
-      defined_status:template?.default_support === 'supported' && applications.excludes.length ? 'conditional' : template?.default_support||(probe.category_id == null ? 'pending' : 'unsupported'), defined_excludes:applications.excludes, defined_tender:applications.tender,
+      defined_status:template?.default_support === 'supported' && (applications.excludes.length || applications.includes?.length) ? 'conditional' : template?.default_support||(probe.category_id == null ? 'pending' : 'unsupported'), defined_excludes:applications.excludes, defined_tender:applications.tender,
+      ...(applications.includes?.length ? { defined_includes:applications.includes } : {}),
       current_status:'pending', current_excludes:[], current_tender:[], priority:null, notes:''}
   })
 }
@@ -72,7 +73,7 @@ export function buildProbeMatrixRows(document, catalog, results) {
       cell.keys.push(key); cell.records.push(value)
       cell.has_override ||= value.has_override
       for (const side of ['defined', 'current']) {
-        if (['status', 'excludes', 'tender'].some(field => JSON.stringify(cell[`${side}_${field}`] ?? []) !== JSON.stringify(value[`${side}_${field}`] ?? []))) cell[`${side}_status`] = 'mixed'
+        if (['status', 'includes', 'excludes', 'tender'].some(field => JSON.stringify(cell[`${side}_${field}`] ?? []) !== JSON.stringify(value[`${side}_${field}`] ?? []))) cell[`${side}_status`] = 'mixed'
       }
     }
   }
@@ -89,7 +90,7 @@ export function searchProbeMatrix(rows, features, search) {
     const fields = [row.probe_name, row.ipn, row.internal_model, row.category_name, row.material_notes]
     return fields.some(matches) || Object.values(row.cells).some(cell => cell.records.some(record =>
       [record.notes, record.defined_reason, record.current_reason, record.defined_excludes, record.current_excludes,
-        record.defined_tender, record.current_tender].some(matches)))
+        record.defined_tender, record.current_tender, record.defined_includes, record.current_includes].some(matches)))
   })
   return {
     rows: matchingFeatures.length && !matchingRows.length ? rows : matchingRows,

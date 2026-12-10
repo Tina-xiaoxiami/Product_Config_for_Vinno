@@ -2,6 +2,23 @@ export const probeRuleKey = row => `${row.probe_model_id}:${row.variant_id || 0}
 export const probeStatusLabel = status => ({ supported: '支持', conditional: '条件支持', unsupported: '不支持', pending: '待确认', not_applicable: '不适用' }[status] || status)
 const copy = value => JSON.parse(JSON.stringify(value))
 
+export function describeProbeApplications(rule, side) {
+  return [['includes', '仅指定'], ['excludes', '排除'], ['tender', '招标']]
+    .filter(([key]) => rule[side + '_' + key]?.length)
+    .map(([key, label]) => label + '：' + rule[side + '_' + key].join('、')).join(' / ')
+}
+
+export function effectiveProbeRule(common, override = {}) {
+  const rule = { ...common, ...override }
+  for (const side of ['defined', 'current']) {
+    const includes = side + '_includes'
+    const excludes = side + '_excludes'
+    if (override[includes]?.length && !(excludes in override)) rule[excludes] = []
+    if (excludes in override && !(includes in override)) rule[includes] = []
+  }
+  return rule
+}
+
 export function applyProbeRule(document, key, patch, modelIds) {
   const result = copy(document)
   const row = result.rows.find(row => probeRuleKey(row) === key)

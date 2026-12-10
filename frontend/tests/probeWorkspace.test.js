@@ -79,7 +79,7 @@ test('refreshing shared scope discards local edits, reloads revision and removes
 test('editing only a model note keeps inherited support sparse and follows later total changes', () => {
   const document = ref(fixture())
   const apply = handler('applyEdit', {
-    editTouchedFields: ref([]), matrixEditKeys: ref([]), editIsNew: ref(false), tab: ref('models'), editModels: ref([1]),
+    activeReview: ref(null), editTouchedFields: ref([]), matrixEditKeys: ref([]), editIsNew: ref(false), tab: ref('models'), editModels: ref([1]),
     editRule: ref({ current_status: 'supported', notes: 'model note' }),
     editOriginalRule: ref({ current_status: 'supported', notes: '' }),
     document, editKey: ref('5:6:7'), applyProbeRule, editing: ref(true),
@@ -102,7 +102,7 @@ test('an unchanged model edit does not create an empty exception or a fake draft
 test('a model edit with no target cannot modify the shared total', () => {
   const baseline = fixture(), document = ref(copy(baseline)), messages = []
   const apply = handler('applyEdit', {
-    editTouchedFields: ref([]), matrixEditKeys: ref([]), editIsNew: ref(false), tab: ref('models'), editModels: ref([]),
+    activeReview: ref(null), editTouchedFields: ref([]), matrixEditKeys: ref([]), editIsNew: ref(false), tab: ref('models'), editModels: ref([]),
     document, editing: ref(true), ElMessage: { error: message => messages.push(message) },
   })
   apply()
@@ -114,7 +114,7 @@ test('confirming route leave discards local changes so cached reactivation can l
   const document = ref({ rows: [{ notes: 'unsaved' }] })
   const saved = ref(JSON.stringify({ rows: [{ notes: 'saved' }] }))
   const leave = handler('leaveWorkspace', {
-    busy: ref(false), editing: ref(false), dirty: ref(true), document, saved,
+    busy: ref(false), editing: ref(false), importVisible: ref(false), dirty: ref(true), document, saved,
     allowDiscardLocal: async () => true,
   })
   assert.equal(await leave(), true)
@@ -123,7 +123,7 @@ test('confirming route leave discards local changes so cached reactivation can l
 
 test('mixed matrix edit can unify to the first value without overwriting unrelated differences', () => {
   const document=ref({scope:{model_ids:[1]},rows:[{probe_model_id:1,variant_id:1,feature_id:2,current_status:'supported',notes:'first'},{probe_model_id:1,variant_id:2,feature_id:2,current_status:'unsupported',notes:'second'}],overrides:{}})
-  const apply=handler('applyEdit', {editTouchedFields:ref(['current_status']),matrixEditKeys:ref(['1:1:2','1:2:2']),editIsNew:ref(false),tab:ref('total'),editModels:ref([]),editRule:ref({current_status:'supported',notes:'first'}),editOriginalRule:ref({current_status:null,notes:'first'}),document,editKey:ref('1:1:2'),applyProbeRule,editing:ref(true),ElMessage:{error:error=>assert.fail(error)}})
+  const apply=handler('applyEdit', {activeReview:ref(null), editTouchedFields:ref(['current_status']),matrixEditKeys:ref(['1:1:2','1:2:2']),editIsNew:ref(false),tab:ref('total'),editModels:ref([]),editRule:ref({current_status:'supported',notes:'first'}),editOriginalRule:ref({current_status:null,notes:'first'}),document,editKey:ref('1:1:2'),applyProbeRule,editing:ref(true),ElMessage:{error:error=>assert.fail(error)}})
   apply()
   assert.deepEqual(document.value.rows.map(r=>r.current_status),['supported','supported'])
   assert.deepEqual(document.value.rows.map(r=>r.notes),['first','second'])
