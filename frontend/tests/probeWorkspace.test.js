@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { completeReview } from '../src/utils/probeReview.js'
 import { applyProbeRule, removeProbeRule, probeRuleKey, probeStatusLabel } from '../src/utils/probeWorkspace.js'
 
 const fixture = () => ({ scope: { model_ids: [1, 2] }, rows: [{ probe_model_id: 5, variant_id: 6, feature_id: 7, current_status: 'supported' }], overrides: { '2': { '5:6:7': { current_status: 'unsupported' } } } })
@@ -51,29 +52,65 @@ test('canceling new-workspace navigation preserves unsaved edits without creatin
   assert.equal(requests, 0)
 })
 
-test('refreshing shared scope discards local edits, reloads revision and removes departed model exceptions', async () => {
+test('refreshing shared scope submits the saved revision with all overrides for server-side validation', async () => {
   const server = {
     id: 3, revision: 7,
-    data: { scope: { groups: ['V6'], combinations: [] }, rows: [{ notes: 'saved' }],
-      overrides: { '1': { row: { notes: 'keep' } }, '2': { row: { notes: 'departed' } } } },
+    data: { scope: { groups: ['V6'], combinations: [], excluded_model_ids: [2] }, rows: [{ notes: 'saved' }],
+      overrides: { '1': { row: { notes: 'active' } }, '2': { row: { notes: 'disabled' } } } },
   }
   const current = ref({ id: 3, revision: 6 })
-  const document = ref({ ...copy(server.data), rows: [{ notes: 'unsaved' }] })
-  const shared = ref({ groups: [{ name: 'V6', model_ids: [1] }], combinations: [] })
-  let persisted
+  let submitted
+  let assigned
   const refresh = handler('refreshScope', {
     allowDiscardLocal: async () => true,
-    run: async callback => callback(), loadShared: async () => {},
-    api: { getProbeWorkspace: async id => { assert.equal(id, 3); return copy(server) } },
-    current, document, shared, scopeGroups: ref([]), scopeCombinations: ref([]),
-    assign: value => { current.value = value; document.value = copy(value.data) },
-    persist: async refresh => { persisted = { refresh, revision: current.value.revision, document: copy(document.value) } },
+    run: async callback => callback(), loadShared: async () => {}, refreshList: async () => {},
+    api: {
+      getProbeWorkspace: async id => { assert.equal(id, 3); return copy(server) },
+      saveProbeDraft: async (id, payload) => {
+        assert.equal(id, 3)
+        submitted = payload
+        return { ...server, revision: 8 }
+      },
+    },
+    current, assign: value => { assigned = value },
   })
   await refresh()
-  assert.equal(persisted.refresh, true)
-  assert.equal(persisted.revision, 7)
-  assert.equal(persisted.document.rows[0].notes, 'saved')
-  assert.deepEqual(Object.keys(persisted.document.overrides), ['1'])
+  assert.equal(submitted.refresh_scope, true)
+  assert.equal(submitted.revision, 7)
+  assert.deepEqual(submitted.data, server.data)
+  assert.equal(assigned.revision, 8)
+})
+
+test('failed scope refresh leaves the current local draft in place', async () => {
+  const refresh = handler('refreshScope', {
+    allowDiscardLocal: async () => true, run: async callback => callback(), loadShared: async () => {},
+    current: ref({ id: 2, revision: 6 }),
+    api: { getProbeWorkspace: async () => ({ revision: 7, data: {} }),
+      saveProbeDraft: async () => { throw new Error('revision conflict') } },
+    assign: () => assert.fail('A failed save must not replace the current draft'),
+  })
+  await assert.rejects(refresh(), /revision conflict/)
+})
+
+test('editing selected subseries leaves override membership to the backend', async () => {
+  const source = fixture()
+  source.scope.groups = ['Original']
+  source.scope.combinations = []
+  const apply = handler('applyScope', {
+    run: async callback => callback(), loadShared: async () => {}, refreshList: async () => {},
+    current: ref({ id: 3, revision: 4 }), document: ref(source), copy,
+    scopeGroups: ref(['New']), scopeCombinations: ref(['Combined']), scopeVisible: ref(true),
+    api: { saveProbeDraft: async (id, payload) => {
+      assert.equal(id, 3)
+      assert.equal(payload.refresh_scope, true)
+      assert.deepEqual(payload.data.scope.groups, ['New'])
+      assert.deepEqual(payload.data.scope.combinations, ['Combined'])
+      assert.deepEqual(payload.data.overrides, source.overrides)
+    } },
+    assign: () => {},
+  })
+  await apply()
+  assert.deepEqual(source.scope.groups, ['Original'])
 })
 
 test('editing only a model note keeps inherited support sparse and follows later total changes', () => {
@@ -141,4 +178,31 @@ test('material sync saves the current draft through the shared revision and scop
   const sync=handler('syncMaterials',{run:async callback=>callback(),persist:async(...args)=>calls.push(args),catalog:ref({}),api:{getProbeCatalog:async()=>({})},ElMessage:{success:()=>{}}})
   await sync()
   assert.deepEqual(calls,[[false,true]])
+})
+
+test('applying a review returns to the queue only after the local draft resolves that item', () => {
+  const item = { id: 'test', probe: 'P', source: 'V6现状 A3', evidence: '灰色字体' }
+  const source = fixture()
+  source.rows[0].current_status = 'pending'
+  source.review_items = [item]
+  const document = ref(source), reviewVisible = ref(false), editing = ref(true)
+  const messages = []
+  const editRule = ref({ current_status: 'pending' })
+  const apply = handler('applyEdit', {
+    document, reviewVisible, editing, editRule, activeReview: ref({ item, newRows: [] }),
+    editIsNew: ref(false), tab: ref('total'), editModels: ref([]),
+    editTouchedFields: ref([]), matrixEditKeys: ref(['5:6:7']), editOriginalRule: ref(editRule.value),
+    applyProbeRule, completeReview, ElMessage: { error: message => messages.push(message) },
+  })
+  apply()
+  assert.equal(messages.length, 1)
+  assert.equal(editing.value, true)
+  assert.equal(reviewVisible.value, false)
+  assert.deepEqual(document.value.review_items, [item])
+  editRule.value = { current_status: 'unsupported' }
+  apply()
+  assert.equal(editing.value, false)
+  assert.equal(reviewVisible.value, true)
+  assert.equal(document.value.rows[0].current_status, 'unsupported')
+  assert.deepEqual(document.value.review_items, [])
 })

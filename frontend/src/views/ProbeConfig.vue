@@ -34,9 +34,8 @@
           </div>
         </div>
         <el-tabs v-model="tab"><el-tab-pane label="共同总集" name="total" /><el-tab-pane label="机型结果与差异" name="models" /><el-tab-pane label="待发布变更" name="changes" /></el-tabs>
-        <template v-if="tab === 'changes'"><el-alert :title="diffLabel" type="info" :closable="false" /><p>共同总集修改不会清除已有机型差异。发布预览会列出各机型结果及主配置来源。</p>
-          <pre class="changes">{{ JSON.stringify({ common: document.rows, modelDifferences: document.overrides }, null, 2) }}</pre>
-        </template>
+        <ProbeDraftChanges v-if="tab === 'changes'" ref="changes" :key="current.id" :baseline="current.published_data"
+          :draft="document" :catalog="catalog" :models="shared.catalog" :dirty="dirty" :height="tableHeight" />
         <template v-else>
           <div ref="tableContainer" class="table-container">
             <ProbeConfigurationMatrix :key="tab + resultModel" :document="document" :catalog="catalog" :results="tab === 'models' ? modelMatrixResults : undefined" :model-view="tab === 'models'" :search="search" :difference-filter="tab === 'models' ? differenceFilter : []" :loading-results="tab === 'models' && loadingResults" :height="tableHeight" @edit-cell="editMatrixCell" @remove-probe="removeMatrixProbe">
@@ -62,7 +61,7 @@
       </template>
     </el-card>
 
-    <ProbeReviewQueue v-if="current" v-model="reviewVisible" :document="document" :catalog="catalog" :table-height="Math.max(200, tableHeight - 100)" @open-cell="editReviewCell" />
+    <ProbeReviewQueue v-if="current" :key="current.id" v-model="reviewVisible" :document="document" :catalog="catalog" :table-height="Math.max(200, tableHeight - 100)" @open-cell="editReviewCell" />
     <el-dialog v-model="createVisible" title="建立共同总集" width="620px" :before-close="closeCreate">
       <el-form label-position="top"><el-form-item label="总集名称"><el-input v-model="createName" /></el-form-item>
         <el-form-item label="子系列（可多选）"><el-select v-model="selectedGroups" multiple filterable style="width:100%"><el-option v-for="g in shared.groups" :key="g.name" :value="g.name" :label="g.name + ' · ' + g.model_ids.length + ' 个机型'" /></el-select></el-form-item>
@@ -96,13 +95,14 @@
         <p v-if="editIsNew">全部功能定义将自动取自模板，现状保留待确认，可在矩阵中逐项录入。</p>
         <p v-else>{{ editModels.length ? '差异不会使主配置中不可用的探头或功能变为支持。' : '修改总集会保留各机型已经明确设置的差异。' }}</p>
       </el-form>
-      <template #footer><el-button v-if="editIsModel" @click="restoreInheritance">恢复继承总集</el-button><el-button @click="closeEdit()">取消</el-button><el-button type="primary" @click="applyEdit">{{ activeReview ? '确认现状并应用到草稿' : '应用到待保存草稿' }}</el-button></template>
+      <template #footer><el-button v-if="editIsModel" @click="restoreInheritance">恢复继承总集</el-button><el-button @click="closeEdit()">取消</el-button><el-button type="primary" @click="applyEdit">{{ activeReview ? '应用到草稿并返回清单' : '应用到待保存草稿' }}</el-button></template>
     </el-dialog>
     <el-dialog v-model="publishVisible" title="发布探头配置" width="780px" :close-on-click-modal="!busy" :close-on-press-escape="!busy" :before-close="closePublish">
       <div class="toolbar"><el-input :disabled="busy" v-model="versionNumber" placeholder="业务版本号（留空按配置管理规则递增）" style="width:340px" /><el-button @click="preparePreview" :disabled="versionCheck.pending || !!versionCheck.error">重新核对发布预览</el-button></div>
       <el-input :disabled="busy" v-model="description" placeholder="发布说明" type="textarea" :rows="2" />
       <el-alert v-if="versionCheck.error" :title="versionCheck.error" type="error" :closable="false" />
-      <template v-if="preview"><p>{{ previewSummary }}</p><p>将创建配置管理版本：{{ JSON.stringify(preview.version_numbers) }}</p>
+      <template v-if="preview"><p>{{ previewSummary }}</p>
+        <el-alert v-if="previewReviewCount" :title="`仍有 ${previewReviewCount} 条现状待核对记录`" type="warning" :closable="false" /><p>将创建配置管理版本：{{ JSON.stringify(preview.version_numbers) }}</p>
         <el-select v-model="previewModel" style="width:280px" placeholder="核对机型"><el-option v-for="m in memberModels" :key="m.id" :value="m.id" :label="m.series + ' / ' + m.name" /></el-select>
         <ProbeDataTable :rows="previewResults" :columns="previewColumns" table-id="publish-preview" />
       </template>
@@ -120,6 +120,7 @@ import { onBeforeRouteLeave } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import SubseriesEditor from '../components/SubseriesEditor.vue'
 import SubseriesCombinations from '../components/SubseriesCombinations.vue'
+import ProbeDraftChanges from '../components/ProbeDraftChanges.vue'
 import ProbeReviewQueue from '../components/ProbeReviewQueue.vue'
 import { completeReview } from '../utils/probeReview'
 import ProbeHistoryImport from '../components/ProbeHistoryImport.vue'
@@ -132,7 +133,7 @@ import * as api from '../api/probeWorkspace'
 import { newProbeMaterialRows, probeMaterialExists } from '../utils/probeMatrix'
 const copy = value => JSON.parse(JSON.stringify(value))
 const workspaces = ref([]), current = ref(null), document = ref(null), catalog = ref({ probes: [], variants: [], features: [], applications: {} }), shared = ref({ groups: [], combinations: [], catalog: [] })
-const busy = ref(false), error = ref(''), saved = ref(''), results = ref([]), diff = ref({}), tab = ref('total'), search = ref(''), differenceFilter = ref([]), resultModel = ref(null)
+const busy = ref(false), error = ref(''), saved = ref(''), results = ref([]), tab = ref('total'), search = ref(''), differenceFilter = ref([]), resultModel = ref(null)
 const dirty = computed(() => document.value && JSON.stringify(document.value) !== saved.value)
 const memberModels = computed(() => shared.value.catalog.filter(m => document.value?.scope.model_ids.includes(m.id)))
 const scopeLabel = computed(() => [...document.value.scope.groups, ...document.value.scope.combinations].join(' + '))
@@ -142,7 +143,13 @@ const addCombination = selection => { selectedCombinations.value = [...new Set([
 async function run(task) { if (busy.value) return; busy.value = true; error.value = ''; try { return await task() } catch (e) { error.value = e.response?.data?.detail || e.message; ElMessage.error(error.value) } finally { busy.value = false } }
 async function loadShared() { shared.value = await getSubseries() }
 async function refreshList() { workspaces.value = await api.listProbeWorkspaces(true) }
-function assign(data) { diff.value = data.diff || {}; current.value = data; document.value = copy(data.data); saved.value = JSON.stringify(data.data); document.value = copy(data.template_data || data.data); if (!document.value.scope.model_ids.includes(resultModel.value)) resultModel.value = document.value.scope.model_ids[0]; preview.value = null }
+function assign(data) {
+  current.value = data
+  saved.value = JSON.stringify(data.data)
+  document.value = copy(data.template_data || data.data)
+  if (!document.value.scope.model_ids.includes(resultModel.value)) resultModel.value = document.value.scope.model_ids[0]
+  preview.value = null
+}
 const loadingResults = ref(false), resultError = ref('')
 let resultController
 async function loadResults() {
@@ -179,7 +186,18 @@ async function discard() { try { await ElMessageBox.confirm('废弃整个总集�
 const scopeVisible = ref(false), scopeGroups = ref([]), scopeCombinations = ref([])
 watch(scopeVisible, visible => { if (visible) { scopeGroups.value = [...document.value.scope.groups]; scopeCombinations.value = [...document.value.scope.combinations] } })
 async function closeScope(done) { const changed = JSON.stringify([scopeGroups.value, scopeCombinations.value]) !== JSON.stringify([document.value.scope.groups, document.value.scope.combinations]); if (changed) { try { await ElMessageBox.confirm('放弃范围修改？', '未保存设置') } catch { return } } scopeVisible.value = false; done?.() }
-async function applyScope() { await run(async () => { await loadShared(); const names = scopeGroups.value; const combinations = scopeCombinations.value; const groups = shared.value.groups.filter(g => names.includes(g.name)); const combo = shared.value.combinations.filter(g => combinations.includes(g.name)); const ids = new Set([...groups, ...combo].flatMap(g => g.model_ids)); const next = copy(document.value); next.scope.groups = [...names]; next.scope.combinations = [...combinations]; for (const mid of Object.keys(next.overrides)) if (!ids.has(Number(mid))) delete next.overrides[mid]; const data = await api.saveProbeDraft(current.value.id, { revision: current.value.revision, data: next, refresh_scope: true }); assign(data); scopeVisible.value = false; await refreshList() }) }
+async function applyScope() {
+  await run(async () => {
+    await loadShared()
+    const next = copy(document.value)
+    next.scope.groups = [...scopeGroups.value]
+    next.scope.combinations = [...scopeCombinations.value]
+    const data = await api.saveProbeDraft(current.value.id, { revision: current.value.revision, data: next, refresh_scope: true })
+    assign(data)
+    scopeVisible.value = false
+    await refreshList()
+  })
+}
 async function reloadTemplateDefinitions() {
   if (!await allowDiscardLocal()) return
   await run(async () => { catalog.value = await api.getProbeCatalog(); assign(await api.getProbeWorkspace(current.value.id, true)) })
@@ -187,15 +205,13 @@ async function reloadTemplateDefinitions() {
 async function refreshScope() {
   if (!await allowDiscardLocal()) return
   await run(async () => {
-    await loadShared()
-    assign(await api.getProbeWorkspace(current.value.id))
-    const scope = document.value.scope
-    scopeGroups.value = [...scope.groups]
-    scopeCombinations.value = [...scope.combinations]
-    const selected = [...shared.value.groups.filter(g => scope.groups.includes(g.name)), ...shared.value.combinations.filter(g => scope.combinations.includes(g.name))]
-    const ids = new Set(selected.flatMap(g => g.model_ids))
-    for (const mid of Object.keys(document.value.overrides)) if (!ids.has(Number(mid))) delete document.value.overrides[mid]
-    await persist(true)
+    const id = current.value.id
+    const [latest] = await Promise.all([api.getProbeWorkspace(id), loadShared()])
+    const data = await api.saveProbeDraft(id, {
+      revision: latest.revision, data: latest.template_data || latest.data, refresh_scope: true,
+    })
+    assign(data)
+    await refreshList()
   })
 }
 const priorities = ['标1', '标2', '标3', '新', '新(未优化)', '新(未发放)']
@@ -243,12 +259,33 @@ async function removeMatrixProbe(row) {
   for (const cell of Object.values(row.cells)) for (const key of cell.keys) document.value = removeProbeRule(document.value, key)
 }
 async function closeEdit(done) { if (editState() !== editBaseline.value) { try { await ElMessageBox.confirm('放弃尚未应用的编辑？', '未保存修改') } catch { return } } editing.value = false; done?.() }
-function applyEdit() { try { if (editIsNew.value) { if (!newProbe.value) throw new Error('请选择探头物料'); const rows = newProbeMaterialRows(newProbe.value, catalog.value); if (probeMaterialExists(document.value.rows, rows[0], catalog.value)) throw new Error('该探头物料已经存在'); document.value.rows.push(...rows) } else { if (tab.value === 'models' && !editModels.value.length) throw new Error('请至少选择一个目标机型'); const patch = Object.fromEntries(Object.entries(editRule.value).filter(([field, value]) => { if (value === null && field !== 'priority') return false; return editTouchedFields.value.includes(field) || JSON.stringify(value) !== JSON.stringify(editOriginalRule.value[field]) })); const keys = matrixEditKeys.value.length ? matrixEditKeys.value : [editKey.value]
-    let next = document.value
-    if (activeReview.value?.newRows.length) next = {...next, rows:[...next.rows, ...activeReview.value.newRows]}
-    for (const key of keys) next = applyProbeRule(next, key, patch, editModels.value)
-    if (activeReview.value) completeReview(next, activeReview.value.item, keys)
-    document.value = next } editing.value = false } catch (e) { ElMessage.error(e.message) } }
+function applyEdit() {
+  try {
+    if (editIsNew.value) {
+      if (!newProbe.value) throw new Error('请选择探头物料')
+      const rows = newProbeMaterialRows(newProbe.value, catalog.value)
+      if (probeMaterialExists(document.value.rows, rows[0], catalog.value)) throw new Error('该探头物料已经存在')
+      document.value.rows.push(...rows)
+    } else {
+      if (tab.value === 'models' && !editModels.value.length) throw new Error('请至少选择一个目标机型')
+      const patch = Object.fromEntries(Object.entries(editRule.value).filter(([field, value]) =>
+        (value !== null || field === 'priority') && (editTouchedFields.value.includes(field)
+          || JSON.stringify(value) !== JSON.stringify(editOriginalRule.value[field]))))
+      const keys = matrixEditKeys.value.length ? matrixEditKeys.value : [editKey.value]
+      let next = document.value
+      if (activeReview.value?.newRows.length) next = { ...next, rows: [...next.rows, ...activeReview.value.newRows] }
+      for (const key of keys) next = applyProbeRule(next, key, patch, editModels.value)
+      if (activeReview.value) {
+        completeReview(next, activeReview.value.item, keys)
+        reviewVisible.value = true
+      }
+      document.value = next
+    }
+    editing.value = false
+  } catch (e) {
+    ElMessage.error(e.message)
+  }
+}
 async function restoreInheritance() {
   if (!editModels.value.length) { ElMessage.warning('请先选择目标机型'); return }
   try { await ElMessageBox.confirm('移除所选机型在此功能的特有差异，恢复继承共同总集？', '恢复继承') } catch { return }
@@ -258,16 +295,23 @@ async function restoreInheritance() {
   editing.value = false
 }
 const modelMatrixResults = computed(() => results.value.filter(row => row.model_id === resultModel.value))
-const diffLabel = computed(() => `相对已发布总集：新增 ${diff.value.added || 0}，修改 ${diff.value.modified || 0}，删除 ${diff.value.deleted || 0}；机型差异${diff.value.model_differences_changed ? '有变化' : '无变化'}${dirty.value ? '（先保存以更新统计）' : ''}`)
-const tableContainer = ref(), tableHeight = ref(400)
-function measure() { if (tableContainer.value) tableHeight.value = Math.max(220, window.innerHeight - tableContainer.value.getBoundingClientRect().top - 70) }
+const tableContainer = ref(), changes = ref(), tableHeight = ref(400)
+function measure() {
+  const container = tableContainer.value || changes.value?.$el
+  if (container) tableHeight.value = Math.max(220, window.innerHeight - container.getBoundingClientRect().top - 70)
+}
 watch([tab, current, error], async () => { await nextTick(); measure() })
 const previewColumns = [['probe_name', '探头'], ['feature_name', '功能'], ['defined_status', '定义'], ['current_status', '现状'], ['defined_apps','定义应用范围'], ['current_apps','现状应用范围'], ['current_reason', '依据']].map(([key, label]) => ({key, label, width:140, visible:true}))
 const publishVisible = ref(false), versionNumber = ref(''), description = ref(''), preview = ref(null), previewModel = ref(null)
 const versionCheck = useVersionPreflight(() => ({enabled:publishVisible.value, seriesIds:[...new Set(memberModels.value.map(m=>m.series_id))], versionNumber:versionNumber.value || undefined}), checkSubmissionVersion)
 watch([versionNumber, description], () => { preview.value = null })
 const previewResults = computed(() => (preview.value?.results || []).filter(r => r.model_id === previewModel.value).map(r => ({...r, defined_apps:describeProbeApplications(r,'defined'), current_apps:describeProbeApplications(r,'current')})))
-const previewSummary = computed(() => `${preview.value.results.length} 条机型结果，${preview.value.results.filter(r => r.defined_status === 'pending' || r.current_status === 'pending').length} 条待确认。${JSON.stringify(preview.value.diff)}`)
+const previewSummary = computed(() => {
+  const pending = preview.value.results.filter(r => r.defined_status === 'pending' || r.current_status === 'pending').length
+  const { added, modified, deleted, model_differences_changed: modelChanged, scope_changed: scopeChanged } = preview.value.diff
+  return `${preview.value.results.length} 条机型结果，${pending} 条待确认。共同总集新增 ${added}、修改 ${modified}、移除 ${deleted} 项。机型差异${modelChanged ? '有' : '无'}变更，范围${scopeChanged ? '有' : '无'}变更。`
+})
+const previewReviewCount = computed(() => preview.value?.data?.review_items?.length || 0)
 function startPublish() { publishVisible.value = true; preview.value = null; previewModel.value = resultModel.value }
 async function preparePreview() { await run(async () => { preview.value = await api.previewProbeRelease(current.value.id, {version_number:versionNumber.value || undefined, description:description.value}) }) }
 function closePublish(done) { if (busy.value) return; publishVisible.value = false; preview.value = null; done?.() }
@@ -338,5 +382,5 @@ onUnmounted(() => {resultController?.abort();window.removeEventListener('resize'
 .workspace-toolbar{margin-bottom:0}.workspace-actions{margin-left:auto;max-width:100%}
 .scope-line{font-size:13px}.material-status{margin-left:auto}.matrix-search{width:205px}
 .probe-workspace :deep(.el-card__header){padding:8px 12px}
-.table-container{width:100%;overflow:hidden}.rule-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.rule-grid .el-select{width:100%}.changes{max-height:50vh;overflow:auto;font-size:12px}.probe-workspace :deep(.el-card__body){padding:12px}.probe-workspace p{font-size:13px;line-height:1.6;color:var(--el-text-color-secondary)}
+.table-container{width:100%;overflow:hidden}.rule-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.rule-grid .el-select{width:100%}.probe-workspace :deep(.el-card__body){padding:12px}.probe-workspace p{font-size:13px;line-height:1.6;color:var(--el-text-color-secondary)}
 </style>
