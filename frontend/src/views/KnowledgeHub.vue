@@ -8,7 +8,7 @@
               <h3>直接提问</h3>
               <p>直接输入问题。系统按识别范围查询配置、参数或原始资料，缺少条件时会提示。</p>
             </div>
-            <el-tag type="success" effect="plain">受控知识</el-tag>
+            <div class="knowledge-entry-actions"><CompetitorMaterialLibrary /><el-tag type="success" effect="plain">受控知识</el-tag></div>
           </div>
           <div class="qa-scope-controls" data-testid="knowledge-query-scope">
             <el-select v-model="qaScope.market" size="small" aria-label="查询市场" placeholder="国内/海外" clearable @change="onQaMarketChange">
@@ -367,6 +367,7 @@
 </template>
 
 <script setup>
+import CompetitorMaterialLibrary from '../components/CompetitorMaterialLibrary.vue'
 import KnowledgeHistoryTrace from '../components/KnowledgeHistoryTrace.vue'
 import KnowledgeReleaseHistoryWorkspace from '../components/KnowledgeReleaseHistoryWorkspace.vue'
 import KnowledgeFeatureDetail from '../components/KnowledgeFeatureDetail.vue'
@@ -884,6 +885,7 @@ onBeforeUnmount(() => { window.removeEventListener('resize', updateQaTableHeight
 </script>
 
 <style scoped>
+.knowledge-entry-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
 :global(.knowledge-draft-dialog) { display:flex; flex-direction:column; max-height:92vh; }
 :global(.knowledge-draft-dialog .el-dialog__body) { min-height:0; overflow:auto; }
 .revision-note { white-space:pre-wrap; overflow-wrap:anywhere; }

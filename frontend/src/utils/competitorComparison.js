@@ -6,3 +6,8 @@ export function competitorComparisonUrl(model) {
   url.searchParams.set('internalModel', series.trim())
   return url.href
 }
+
+export function competitorMaterialLibraryUrl(hostname) {
+  const host = hostname === 'localhost' ? 'localhost' : '127.0.0.1'
+  return `http://${host}:3007/material-library`
+}
