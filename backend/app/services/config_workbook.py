@@ -34,19 +34,19 @@ METADATA_MARKER = "vinno-config-export"
 METADATA_VERSION = "1"
 
 
-def load_config_workbook(content: bytes, filename: str):
+def load_config_workbook(content: bytes, filename: str, *, rich_text: bool = False):
     """Load an OOXML or legacy BIFF configuration workbook from an upload."""
 
     try:
         if Path(filename).suffix.casefold() != ".xls":
-            return load_workbook(io.BytesIO(content))
+            return load_workbook(io.BytesIO(content), rich_text=rich_text)
 
         with tempfile.TemporaryDirectory(prefix="config-workbook-") as temp:
             directory = Path(temp)
             source = directory / "source.xls"
             source.write_bytes(content)
             parse_path = _resolve_parseable_workbook(source, directory)
-            return load_workbook(parse_path)
+            return load_workbook(parse_path, rich_text=rich_text)
     except Exception as error:
         raise ValueError(
             "无法读取Excel文件，请确认文件未损坏且格式正确"

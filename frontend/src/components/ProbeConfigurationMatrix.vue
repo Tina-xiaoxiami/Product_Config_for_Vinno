@@ -23,7 +23,7 @@
       <span class="matrix-count">{{ matrixRows.length }} 个探头物料 · {{ visibleFeatures.length }} 个功能</span>
       <TableColumnSettings :model-value="displayLayout" :defaults="defaultColumns" @update:model-value="applyLayout" />
     </div>
-    <div class="matrix-table-wrap">
+    <div v-loading="loadingResults" class="matrix-table-wrap">
       <el-table :key="structureKey" :data="matrixRows" border stripe size="small" height="100%" :header-cell-style="headerStyle" @header-dragend="resize">
         <template v-for="segment in columnSegments" :key="segment.key"><el-table-column v-if="segment.column" v-for="column in [segment.column]" :key="column.key" :prop="column.key" :label="column.label" :width="column.width" :fixed="column.fixed">
           <template #header><span class="base-heading">{{ column.label }}<ProbeColumnFilter v-if="column.key === 'category_name' || column.key === 'probe_name'" :label="column.label" :values="filterValues(column.key)" :model-value="rowFilters[column.key]" @update:model-value="value => {rowFilters[column.key] = value}" /></span></template>
@@ -37,8 +37,8 @@
           <el-table-column v-for="feature in segment.features" :key="feature.id" :prop="'feature:' + feature.id" :label="feature.name" :width="columnFor(feature.id).width" :fixed="columnFor(feature.id).fixed" align="center">
             <template #header><span class="feature-heading">{{ feature.name }} <FeatureNameMark :feature-id="feature.id" :name="feature.name" /></span></template>
             <template #default="{row}">
-              <button class="matrix-cell" :aria-label="'编辑 ' + row.probe_name + ' ' + row.ipn + ' 的 ' + feature.name" :title="cellTitle(row.cells[feature.id])" @click="editCell(row, feature)">
-                <template v-for="side in sides" :key="side"><small v-if="valueSide === 'both'">{{ side === 'defined' ? '定义' : '现状' }}</small><ProbeSupportCell :status="row.cells[feature.id]?.[side + '_status'] || 'pending'" :excludes="row.cells[feature.id]?.[side + '_excludes'] || []" :tender="row.cells[feature.id]?.[side + '_tender'] || []" :apps="allApps(row.category_id)" :mode="showMode" /></template>
+              <button class="matrix-cell" :class="{'difference-match': matchesProbeDifference(row.cells[feature.id], differenceFilter)}" :aria-label="'编辑 ' + row.probe_name + ' ' + row.ipn + ' 的 ' + feature.name" :title="cellTitle(row.cells[feature.id])" @click="editCell(row, feature)">
+                <template v-for="side in sides" :key="side"><small v-if="valueSide === 'both'">{{ side === 'defined' ? '定义' : '现状' }}</small><ProbeSupportCell :status="row.cells[feature.id]?.[side + '_status'] || 'pending'" :includes="row.cells[feature.id]?.[side + '_includes'] || []" :known-apps="catalog.applications?.[row.category_id] || []" :excludes="row.cells[feature.id]?.[side + '_excludes'] || []" :tender="row.cells[feature.id]?.[side + '_tender'] || []" :apps="allApps(row.category_id)" :mode="showMode" /></template>
               </button>
             </template>
           </el-table-column>
@@ -57,10 +57,11 @@ import TableColumnSettings from './TableColumnSettings.vue'
 import ProbeSupportCell from './ProbeSupportCell.vue'
 import ProbeColumnFilter from './ProbeColumnFilter.vue'
 import { buildProbeMatrixRows, matrixColumnSegments, searchProbeMatrix } from '../utils/probeMatrix'
+import { matchesProbeDifference } from '../utils/probeDifferences'
 import { probeGroupColors } from '../utils/probeSupport'
 import { loadColumnLayout, normalizeColumnLayout, saveColumnLayout } from '../utils/tableColumnLayout'
 import { filterProbeRows } from '../utils/probeTableFilters'
-const props = defineProps({ document:{type:Object,required:true}, catalog:{type:Object,required:true}, results:Array, modelView:Boolean, search:{type:String,default:''}, differencesOnly:Boolean, height:{type:Number,default:500} })
+const props = defineProps({ document:{type:Object,required:true}, catalog:{type:Object,required:true}, results:Array, modelView:Boolean, search:{type:String,default:''}, differenceFilter:Array, loadingResults:Boolean, height:{type:Number,default:500} })
 const emit = defineEmits(['edit-cell','remove-probe'])
 const showRegular = ref(true), showPOC = ref(true), showMode = ref('auto'), valueSide = ref('defined')
 const selectedGroups = ref((props.catalog.feature_groups || []).map(g => g.id))
@@ -95,10 +96,10 @@ function columnFor(id){return layout.value.find(c=>c.key==='feature:'+id)||{widt
 function categoryApps(id,kind){return props.catalog.category_apps?.[id]?.[kind]||[]}
 function allApps(id){return [...(showRegular.value?categoryApps(id,'regular'):[]),...(showPOC.value?categoryApps(id,'poc'):[])]}
 const rowFilters=ref({})
-const allMatrixRows=computed(()=>buildProbeMatrixRows(props.document,props.catalog,props.results))
+const allMatrixRows=computed(()=>props.modelView && (props.loadingResults || !props.results?.length) ? [] : buildProbeMatrixRows(props.document,props.catalog,props.results))
 const searchResult = computed(() => searchProbeMatrix(allMatrixRows.value, availableFeatures.value, props.search))
 const matrixRows = computed(() => filterProbeRows(searchResult.value.rows, rowFilters.value)
-  .filter(row => !props.differencesOnly || Object.values(row.cells).some(c => c.has_override || c.defined_status !== c.current_status)))
+  .filter(row => !props.differenceFilter?.length || visibleFeatures.value.some(f => matchesProbeDifference(row.cells[f.id], props.differenceFilter))))
 function filterValues(key){return [...new Set(allMatrixRows.value.map(row=>String(row[key]??'')))].sort()}
 function cellTitle(cell){if(!cell)return '该功能尚无记录';return [cell.defined_reason,cell.current_reason,cell.notes,cell.keys.length>1?'合并展示 '+cell.keys.length+' 条相同物料记录':''].filter(Boolean).join('\n')}
 function editCell(row,feature){const cell=row.cells[feature.id];if(!cell)return;emit('edit-cell',{...cell,probe_name:row.probe_name,ipn:row.ipn,feature_name:feature.name})}
@@ -121,4 +122,5 @@ watch(()=>props.catalog.features.map(f=>f.id).join('|'),()=>{layout.value=normal
 .group-options .el-checkbox{margin-right:0;height:26px}
 .matrix-count{font-size:12px;color:#64748b;white-space:nowrap}
 .matrix-table-wrap{flex:1;min-height:180px;overflow:hidden}.row-apps{max-height:86px;overflow:auto;display:flex;gap:3px;align-content:flex-start;flex-wrap:wrap}.row-apps .el-tag{font-size:10px;height:auto;white-space:normal;line-height:1.3;padding:2px 4px}.material-detail{font-size:10px;color:#64748b;line-height:1.5;overflow-wrap:anywhere}.feature-heading{font-size:12px;white-space:normal;line-height:1.4}.matrix-cell{width:100%;min-height:32px;border:0;padding:2px;background:transparent;cursor:pointer;text-align:center}.matrix-cell:focus-visible{outline:2px solid #409eff}.matrix-cell small{display:block;color:#64748b;font-size:10px}.probe-matrix :deep(.el-table .cell){padding:4px 6px}
+.matrix-cell.difference-match{outline:2px solid var(--el-color-primary);outline-offset:-2px;border-radius:3px}
 </style>

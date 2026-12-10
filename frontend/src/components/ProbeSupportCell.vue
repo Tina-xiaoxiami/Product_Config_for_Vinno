@@ -2,7 +2,7 @@
 <script setup>
 import { computed } from 'vue'
 import { formatProbeSupport } from '../utils/probeSupport'
-const props = defineProps({ status: String, apps: {type:Array,default:()=>[]}, excludes:{type:Array,default:()=>[]}, tender:{type:Array,default:()=>[]}, mode:{type:String,default:'auto'} })
+const props = defineProps({ status: String, apps: {type:Array,default:()=>[]}, knownApps: Array, includes:{type:Array,default:()=>[]}, excludes:{type:Array,default:()=>[]}, tender:{type:Array,default:()=>[]}, mode:{type:String,default:'auto'} })
 const text = computed(() => formatProbeSupport(props))
 </script>
 <style scoped>

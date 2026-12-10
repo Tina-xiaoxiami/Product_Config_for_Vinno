@@ -2,7 +2,7 @@
 import io
 import json
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select, update
@@ -14,6 +14,8 @@ from app.models.probe_workspace import ProbeWorkspace, ProbeWorkspaceRelease
 from app.services import probe_workspace as service
 from app.services.config_publication import commit_configuration_publication
 from app.services.cart_release import save_cart_check
+from app.services.config_workbook import load_config_workbook
+from app.services.probe_history_import import historical_preview, apply_historical_selection
 from app.services.probe_workbook import export_workbook, import_workbook
 
 router = APIRouter()
@@ -30,6 +32,12 @@ class DraftInput(BaseModel):
     data: dict
     refresh_scope: bool = False
     sync_materials: bool = False
+
+
+class ReviewSeedInput(BaseModel):
+    revision: int = Field(ge=1)
+    source_digest: str = Field(pattern=r'^[0-9a-f]{64}$')
+    items: list[dict] = Field(max_length=20000)
 
 
 class RevisionInput(BaseModel):
@@ -67,7 +75,13 @@ async def change(db, item, revision, **values):
 
 
 @router.get('')
-async def list_workspaces(db=Depends(get_db)):
+async def list_workspaces(db=Depends(get_db), summary: bool = False):
+    if summary:
+        query = select(
+            ProbeWorkspace.id, ProbeWorkspace.name, ProbeWorkspace.revision,
+            ProbeWorkspace.draft_data.is_not(None).label('has_draft'),
+        ).order_by(ProbeWorkspace.id)
+        return [dict(row) for row in (await db.execute(query)).mappings()]
     return [view(item) for item in (await db.scalars(select(ProbeWorkspace).order_by(ProbeWorkspace.id))).all()]
 
 
@@ -97,8 +111,12 @@ async def get_workspace(workspace_id: int, refresh_template: bool = False, db=De
     item = await workspace(db, workspace_id)
     payload = view(item)
     if item.draft_data is not None or refresh_template:
-        payload['template_data'] = service.resolve_template_definitions(payload['data'], await service.catalog(db))
+        cat = await service.catalog(db)
+        if item.draft_data is not None:
+            service.project_source_includes(payload['data'], cat)
+        payload['template_data'] = service.resolve_template_definitions(payload['data'], cat)
         payload['template_changed'] = payload['data'] != payload['template_data']
+    payload['diff'] = service.document_diff(payload['published_data'], payload.get('template_data', payload['data']))
     payload['material_sync'] = await service.material_sync_plan(db, payload['data'])
     return payload
 
@@ -106,7 +124,14 @@ async def get_workspace(workspace_id: int, refresh_template: bool = False, db=De
 @router.put('/{workspace_id}/draft')
 async def save_draft(workspace_id: int, data: DraftInput, db=Depends(get_db)):
     item = await workspace(db, workspace_id)
-    document = await service.validate_document(db, data.data, refresh=data.refresh_scope)
+    previous = view(item)['data'] or {}
+    incoming = dict(data.data)
+    if 'review_items' in previous:
+        incoming.setdefault('review_items', previous['review_items'])
+    incoming.pop('review_sources', None)
+    if 'review_sources' in previous:
+        incoming['review_sources'] = previous['review_sources']
+    document = await service.validate_document(db, incoming, refresh=data.refresh_scope)
     cat = await service.catalog(db)
     if data.sync_materials:
         document = await service.sync_config_materials(db, document, cat)
@@ -119,6 +144,31 @@ async def save_draft(workspace_id: int, data: DraftInput, db=Depends(get_db)):
     return await get_workspace(item.id, db=db)
 
 
+@router.post('/{workspace_id}/review-seed')
+async def seed_review(workspace_id: int, data: ReviewSeedInput, db=Depends(get_db)):
+    from app.services.probe_review import normalize_review_items
+    item = await workspace(db, workspace_id)
+    if not item.draft_data:
+        raise HTTPException(409, '请先建立草稿，再导入待核对清单')
+    document = json.loads(item.draft_data)
+    sources = document.get('review_sources', [])
+    if data.source_digest in sources:
+        return {'added': 0, 'revision': item.revision}
+    keys = {service.row_key(row) for row in document['rows']}
+    existing = document.get('review_items', [])
+    existing_ids = {r['id'] for r in existing}
+    try:
+        records = normalize_review_items(data.items, keys)
+        new = [record for record in records if record['id'] not in existing_ids]
+        document['review_items'] = normalize_review_items(existing + new, keys)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    document['review_sources'] = [*sources, data.source_digest]
+    await change(db, item, data.revision, draft_data=service.encode(document))
+    await db.commit()
+    return {'added': len(new), 'revision': item.revision}
+
+
 @router.post('/{workspace_id}/discard')
 async def discard(workspace_id: int, data: RevisionInput, db=Depends(get_db)):
     item = await workspace(db, workspace_id)
@@ -128,24 +178,32 @@ async def discard(workspace_id: int, data: RevisionInput, db=Depends(get_db)):
     await service.reserve_members(db, item, empty or json.loads(item.published_data), published=True)
     await db.commit()
     payload = view(item)
+    payload['diff'] = service.document_diff(payload['published_data'], payload.get('template_data', payload['data']))
     payload['material_sync'] = await service.material_sync_plan(db, payload['data'])
     return payload
 
 
 @router.get('/{workspace_id}/results')
-async def results(workspace_id: int, db=Depends(get_db)):
+async def results(workspace_id: int, db=Depends(get_db), model_id: int | None = None):
     item = await workspace(db, workspace_id)
-    document = view(item)['data']
+    payload = view(item)
+    document = payload['data']
+    if model_id is not None and model_id not in document['scope']['model_ids']:
+        raise HTTPException(422, '所选机型不在当前总集范围内')
     if item.draft_data is None:
         latest = await db.scalar(select(ProbeWorkspaceRelease).where(
             ProbeWorkspaceRelease.workspace_id == item.id).order_by(ProbeWorkspaceRelease.id.desc()).limit(1))
         if latest:
             frozen = json.loads(latest.snapshot_data)
-            return {'results': frozen['results'], 'diff': service.document_diff(document, document)}
-    snapshots, _, cat = await service.context(db, document)
+            rows = frozen['results']
+            if model_id is not None:
+                rows = [r for r in rows if r['model_id'] == model_id]
+            return {'results': rows, 'diff': service.document_diff(document, document)}
+    scope = document['scope'] if model_id is None else {**document['scope'], 'model_ids': [model_id]}
+    snapshots, _, cat = await service.context(db, {**document, 'scope': scope})
     document = service.resolve_template_definitions(document, cat)
-    return {'results': service.calculate_results(document, snapshots, cat),
-            'diff': service.document_diff(view(item)['published_data'], document)}
+    return {'results': service.calculate_results({**document, 'scope': scope}, snapshots, cat),
+            'diff': service.document_diff(payload['published_data'], document)}
 
 
 async def publication_preview(db, item, data):
@@ -281,15 +339,58 @@ async def export(workspace_id: int, release_id: int | None = None, db=Depends(ge
                              headers={'Content-Disposition': 'attachment; filename="probe-configuration.xlsx"'})
 
 
-@router.post('/{workspace_id}/import-preview')
-async def import_preview(workspace_id: int, file: UploadFile = File(...), db=Depends(get_db)):
-    item = await workspace(db, workspace_id)
+async def read_probe_upload(file):
     content = await file.read(10 * 1024 * 1024 + 1)
     if len(content) > 10 * 1024 * 1024:
         raise HTTPException(413, '文件不能超过 10MB')
-    document = import_workbook(content, file.filename, item.id, item.revision)
+    try:
+        return load_config_workbook(content, file.filename or '', rich_text=True)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+async def source_preview(db, item, book, filename):
+    if not (filename or '').casefold().endswith('.xlsx'):
+        raise HTTPException(422, '历史现状原表需保留字体和公式信息，请在 Excel 中另存为 .xlsx 后导入')
+    document = view(item)['data']
+    catalog = await service.catalog(db)
+    service.project_source_includes(document, catalog)
+    preview = historical_preview(book, filename or '原表.xlsx', item.name, document, catalog)
+    preview.update(revision=item.revision, workspace_id=item.id)
+    preview['signature'] = service.signature(preview)
+    return preview
+
+
+@router.post('/{workspace_id}/import-preview')
+async def import_preview(workspace_id: int, file: UploadFile = File(...), db=Depends(get_db)):
+    item = await workspace(db, workspace_id)
+    book = await read_probe_upload(file)
+    if '范围及版本' not in book.sheetnames and '共同总集' not in book.sheetnames:
+        return await source_preview(db, item, book, file.filename)
+    document = import_workbook(None, file.filename, item.id, item.revision, workbook=book)
+    if 'review_items' not in document and view(item)['data'].get('review_items'):
+        document['review_items'] = view(item)['data']['review_items']
     document = await service.validate_document(db, document)
     document = service.resolve_template_definitions(document, await service.catalog(db))
     document = await service.validate_document(db, document)
     return {'data': document, 'revision': item.revision,
             'diff': service.document_diff(view(item)['data'], document)}
+
+
+@router.post('/{workspace_id}/historical-import')
+async def apply_source_import(workspace_id: int, revision: int = Form(...), signature: str = Form(...),
+                              selected: str = Form(...), file: UploadFile = File(...), db=Depends(get_db)):
+    item = await workspace(db, workspace_id)
+    if revision != item.revision:
+        raise HTTPException(409, '草稿已变化，请重新导入预览')
+    try:
+        cells = json.loads(selected)
+        if not isinstance(cells, list) or not all(isinstance(cell, str) for cell in cells):
+            raise ValueError
+    except ValueError as error:
+        raise HTTPException(422, '所选单元格无效') from error
+    preview = await source_preview(db, item, await read_probe_upload(file), file.filename)
+    if signature != preview['signature']:
+        raise HTTPException(409, '工作簿或匹配结果已变化，请重新预览')
+    document = apply_historical_selection(view(item)['data'], preview['rows'], cells)
+    return await save_draft(workspace_id, DraftInput(revision=revision, data=document), db=db)

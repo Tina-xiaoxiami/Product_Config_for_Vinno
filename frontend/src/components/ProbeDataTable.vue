@@ -11,9 +11,9 @@
           <p v-if="autoApplyFilters" class="filter-hint">关闭浮层时自动应用选择</p>
           <div class="filter-tools"><el-button size="small" @click="resetFilter(column.key)">不限</el-button><el-button size="small" type="primary" @click="applyFilter(column.key)">应用</el-button></div>
         </el-popover></span></template>
-        <template #default="{row, $index}"><slot name="cell" :row="row" :column="column" :index="$index">{{ format(row, column) }}</slot></template>
+        <template #default="{row, $index}"><slot name="cell" v-if="$index >= 0" :row="row" :column="column" :index="$index">{{ format(row, column) }}</slot></template>
       </el-table-column>
-      <el-table-column v-if="$slots.actions" label="操作" fixed="right" :width="actionsWidth"><template #default="{row}"><slot name="actions" :row="row" /></template></el-table-column>
+      <el-table-column v-if="$slots.actions" label="操作" fixed="right" :width="actionsWidth"><template #default="{row, $index}"><slot name="actions" v-if="$index >= 0" :row="row" /></template></el-table-column>
     </el-table>
     <el-pagination v-if="pageSize && filtered.length > pageSize" v-model:current-page="page" :page-size="pageSize" :total="filtered.length" small layout="prev, pager, next, total" class="table-pagination" />
   </div>

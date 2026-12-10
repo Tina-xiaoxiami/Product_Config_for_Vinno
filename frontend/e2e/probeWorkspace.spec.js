@@ -1,6 +1,11 @@
 import { test, expect } from '@playwright/test'
 
 test('shared combination retains model differences through editing, publication and history', async ({ page }) => {
+  const resultRequests = []
+  page.on('request', request => {
+    const url = new URL(request.url())
+    if (/\/probes\/workspaces\/\d+\/results$/.test(url.pathname)) resultRequests.push(url.searchParams.get('model_id'))
+  })
   const pageErrors = []
   page.on('pageerror', error => pageErrors.push(error.message))
   async function chooseSelect(control, name) {
@@ -18,6 +23,35 @@ test('shared combination retains model differences through editing, publication 
   await expect(create).not.toBeVisible()
   await expect(page.getByText('3 个机型', { exact: true })).toBeVisible()
   await expect(page.getByText('2 个探头物料 · 1 个功能', { exact: true })).toBeVisible()
+  expect(resultRequests).toEqual([])
+  const firstModelResults = page.waitForResponse(response =>
+    /\/probes\/workspaces\/\d+\/results\?model_id=\d+/.test(response.url()) && response.status() === 200)
+  await page.getByRole('tab', { name: '机型结果与差异' }).click()
+  await firstModelResults
+  await expect(page.getByRole('checkbox', { name: '机型单独设置' })).toBeVisible()
+  await page.getByText('机型单独设置', { exact: true }).click()
+  await expect(page.getByRole('checkbox', { name: '机型单独设置' })).toBeChecked()
+  await expect(page.locator('.matrix-cell.difference-match').first()).toBeVisible()
+  await page.getByRole('tab', { name: '共同总集' }).click()
+  expect(resultRequests.every(Boolean)).toBe(true)
+  const historyRoute = '**/probes/workspaces/*/import-preview'
+  const historyRow = {cell:'F4', probe:'P1A', source_probe:'P1a', feature:'造影', raw:'√', font:'#7F7F7F',
+    header:'造影', version:'', ipn:'P-1', existing:[{current_status:'pending'}],
+    rule:{current_status:'unsupported'}, action:'update', reason:'可填入现状'}
+  await page.route(historyRoute, route => route.fulfill({json:{kind:'historical', sheet:'V6现状',
+    rows:[historyRow,{...historyRow,cell:'F5',raw:'',action:'skip',reason:'空白，保留原值',rule:null}]}}))
+  await page.locator('input[type=file]').setInputFiles({name:'preview.xlsx',
+    mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:Buffer.from('preview fixture')})
+  const history = page.getByRole('dialog', {name:'原表现状导入预览'})
+  await expect(history.getByText('#7F7F7F',{exact:true}).first()).toBeVisible()
+  await history.getByRole('button',{name:'选中筛选内可填项'}).click()
+  await expect(history.getByRole('checkbox',{name:'选择 F4'})).toBeChecked()
+  await expect(history.getByRole('checkbox',{name:'选择 F5'})).toBeDisabled()
+  await expect(history.getByRole('button',{name:'保存所选 1 项到草稿'})).toBeEnabled()
+  await history.getByRole('button',{name:'清空勾选'}).click()
+  await history.getByRole('button',{name:'取消',exact:true}).click()
+  await expect(history).not.toBeVisible()
+  await page.unroute(historyRoute)
   await page.setViewportSize({ width: 1900, height: 950 })
   const search = page.getByRole('textbox', { name: '搜索探头配置' })
   await expect(page.getByPlaceholder('搜索功能名称', { exact: true })).toHaveCount(0)
@@ -110,6 +144,14 @@ test('shared combination retains model differences through editing, publication 
   await page.getByRole('button', { name: '编辑 P1 P-1 的 标准造影名称', exact: true }).first().click()
   await editor.locator('textarea').fill('第二版共同说明')
   await editor.getByRole('button', { name: '应用到待保存草稿' }).click()
+  await page.getByRole('tab', { name: '待发布变更' }).click()
+  await expect(page.getByText('包含尚未保存的修改')).toBeVisible()
+  const changesSearch = page.getByRole('textbox', { name: '搜索待发布变更' })
+  await changesSearch.fill('P-1')
+  await expect(page.getByRole('cell', { name: '第二版共同说明', exact: true })).toBeVisible()
+  await changesSearch.fill('P-2')
+  await expect(page.getByRole('cell', { name: '第二版共同说明', exact: true })).toHaveCount(0)
+  await page.getByRole('tab', { name: '共同总集' }).click()
   await page.getByRole('button', { name: '保存草稿', exact: true }).click()
   await page.getByRole('button', { name: '发布预览', exact: true }).click()
   await publish.getByPlaceholder('业务版本号（留空按配置管理规则递增）').fill('1.2.4')
