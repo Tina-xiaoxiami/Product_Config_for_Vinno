@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { competitorComparisonUrl } from '../src/utils/competitorComparison.js'
+import { competitorComparisonUrl, competitorMaterialLibraryUrl } from '../src/utils/competitorComparison.js'
 
 test('comparison uses the backend identity and preserves the selected model', () => {
   const model = Object.freeze({ id: 10, name: 'VINNO 10 PLUS', comparison_series: 'VINNO 10' })
@@ -39,4 +39,14 @@ test('both entry points reuse the new-tab link with no opener access', () => {
   assert.match(models, /<CompetitorComparisonLink :model="row"/)
   assert.match(detail, /<CompetitorComparisonLink :model="selectedModel"/)
   assert.match(detail, /scopedModels.value.find\(model => model.id === scope.product_model_id\)/)
+})
+
+test('product material lookup opens the shared catalog from both workspaces', () => {
+  assert.equal(competitorMaterialLibraryUrl('localhost'), 'http://localhost:3007/material-library')
+  assert.equal(competitorMaterialLibraryUrl('example.invalid'), 'http://127.0.0.1:3007/material-library')
+  const read = path => readFileSync(new URL(path, import.meta.url), 'utf8')
+  for (const page of ['ReleaseWorkspace', 'KnowledgeHub']) {
+    assert.ok(read(`../src/views/${page}.vue`).includes('<CompetitorMaterialLibrary />'))
+  }
+  assert.match(read('../src/components/CompetitorMaterialLibrary.vue'), /<iframe[^>]+:src="catalogUrl"/)
 })

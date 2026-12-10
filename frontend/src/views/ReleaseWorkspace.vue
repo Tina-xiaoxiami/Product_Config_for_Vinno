@@ -5,6 +5,7 @@
         <el-tab-pane label="查询" name="query" />
         <el-tab-pane label="资料管理" name="manage" />
       </el-tabs>
+      <CompetitorMaterialLibrary />
       <a v-if="isWorkbenchTab(activeTab)" :href="standaloneUrl(activeTab)" class="standalone-link" target="_blank" rel="noopener noreferrer">独立窗口 ↗</a>
     </header>
     <details v-if="activeTab !== 'search'" class="workspace-management-tools" :open="activeTab !== 'review'">
@@ -78,6 +79,7 @@
 </template>
 
 <script setup>
+import CompetitorMaterialLibrary from '../components/CompetitorMaterialLibrary.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { Loading } from '@element-plus/icons-vue'
