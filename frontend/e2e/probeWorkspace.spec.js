@@ -29,7 +29,8 @@ test('shared combination retains model differences through editing, publication 
   await page.getByRole('tab', { name: '机型结果与差异' }).click()
   await firstModelResults
   await expect(page.getByRole('checkbox', { name: '机型单独设置' })).toBeVisible()
-  await page.getByRole('checkbox', { name: '机型单独设置' }).check()
+  await page.getByText('机型单独设置', { exact: true }).click()
+  await expect(page.getByRole('checkbox', { name: '机型单独设置' })).toBeChecked()
   await expect(page.locator('.matrix-cell.difference-match').first()).toBeVisible()
   await page.getByRole('tab', { name: '共同总集' }).click()
   expect(resultRequests.every(Boolean)).toBe(true)
