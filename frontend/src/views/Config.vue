@@ -196,7 +196,17 @@
           >
             <el-button type="primary" :icon="Upload" :loading="previewLoading" :disabled="importing">{{ previewLoading ? '正在分析Excel' : '导入Excel' }}</el-button>
           </el-upload>
-          <el-button :icon="Download" :loading="exporting" @click="handleExport" title="沿用导入原表，保留所选机型的配置列">导出Excel</el-button>
+          <el-dropdown trigger="click" :disabled="exporting || !configReady || loading || applyingModelGroup || reviewInteractionLocked" @command="handleExport">
+            <el-button :icon="Download" :loading="exporting" :disabled="!configReady || loading || applyingModelGroup || reviewInteractionLocked">
+              导出Excel<el-icon class="el-icon--right"><ArrowDown /></el-icon>
+            </el-button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="original" title="保留所选机型在导入原表中的全部行及格式">按导入原表导出全部</el-dropdown-item>
+                <el-dropdown-item command="filtered" title="导出所有符合当前筛选条件的行，包含其他页">导出当前筛选结果</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
 
           <!-- 批量操作 -->
           <el-dropdown v-if="selectedSeries.length > 0" @command="handleBatchOperation">
@@ -1141,7 +1151,7 @@ import {
   getSeriesList, getModels, getConfigRows, getSubseries,
   getCurrentDraftBatch, createDraftBatch, createDraft,
   submitDraftBatch, deleteDraftByKey,
-  importExcel, exportOriginalExcel, createVersion,
+  importExcel, exportExcel, exportOriginalExcel, createVersion,
   getEnumValues, previewImportBatch, previewDraftSubmission,
   batchDiscardDrafts, batchSubmitDrafts, checkSubmissionVersion
 } from '../api/data'
@@ -3507,8 +3517,8 @@ const confirmImport = async () => {
   await loadEnumValues()
 }
 
-// 导出Excel - 沿用选择机型所属的原导入工作簿
-const handleExport = async () => {
+// 导出Excel
+const handleExport = async (mode) => {
   if (exporting.value || !configReady.value || loading.value || applyingModelGroup.value || reviewInteractionLocked.value) return
   const modelIds = [...new Set(selectedModels.value)].filter(
     id => selectedSeries.value.includes(allModelsMap.value.get(id)?.seriesId)
@@ -3518,10 +3528,29 @@ const handleExport = async () => {
     return
   }
 
+  const filtered = mode === 'filtered'
+  const fields = filtered ? [...visibleConfigFields.value] : []
+  const itemFields = filtered
+    ? ['rd_name', 'v_code', 'ipn', 'zh_desc', 'en_desc'].filter(field => visibleColumns[field])
+    : []
+  const itemIds = filtered ? new Set(filteredTableData.value.map(row => row.id).filter(id => id != null)) : new Set()
+  if (filtered && (!itemIds.size || !fields.length)) {
+    ElMessage.warning('当前筛选视图没有数据可导出')
+    return
+  }
+  const seriesIds = [...new Set(modelIds.map(id => allModelsMap.value.get(id).seriesId))]
+  const batches = filtered ? [...draftBatchMap.value].filter(([id]) => seriesIds.includes(id)) : []
+
   exporting.value = true
   try {
     await waitForDraftSaves()
-    const { blob, filename, unmatchedRows } = await exportOriginalExcel(modelIds)
+    if (batches.some(([id, batch]) => draftBatchMap.value.get(id) !== batch)) {
+      ElMessage.warning('草稿范围已变化，请重新导出')
+      return
+    }
+    const { blob, filename, unmatchedRows } = filtered
+      ? await exportFilteredExcel(seriesIds, modelIds, itemIds, fields, itemFields)
+      : await exportOriginalExcel(modelIds)
     const url = window.URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
@@ -3547,6 +3576,46 @@ const handleExport = async () => {
   } finally {
     exporting.value = false
   }
+}
+
+const exportFilteredExcel = async (seriesIds, modelIds, itemIds, fields, itemFields) => {
+  const models = new Set(modelIds)
+  const draftChangesInView = {}
+  const deletedItems = {}
+  const newItems = {}
+
+  for (const [key, { oldValue, newValue, changeType }] of draftChanges.value) {
+    const [itemId, modelId, ...field] = key.split('_')
+    if (itemIds.has(Number(itemId)) && models.has(Number(modelId)) && fields.includes(field.join('_'))) {
+      draftChangesInView[key] = { oldValue, newValue, changeType }
+    }
+  }
+  for (const [itemId, deletedModels] of deletedItemModelMap.value) {
+    if (!itemIds.has(itemId)) continue
+    for (const modelId of deletedModels) {
+      if (!models.has(modelId)) continue
+      const key = `${itemId}_${modelId}`
+      deletedItems[key] = draftDeleteValues.value.get(key) ?? {}
+    }
+  }
+  for (const [itemId, addedModels] of newItemModelMap.value) {
+    if (!itemIds.has(itemId)) continue
+    for (const modelId of addedModels) {
+      if (models.has(modelId)) newItems[`${itemId}_${modelId}`] = true
+    }
+  }
+
+  const blob = await exportExcel(seriesIds[0], {
+    series_ids: seriesIds,
+    item_ids: [...itemIds].join(','),
+    model_ids: modelIds.join(','),
+    visible_fields: fields.join(','),
+    visible_item_fields: itemFields,
+    draft_changes: JSON.stringify(draftChangesInView),
+    deleted_items: JSON.stringify(deletedItems),
+    new_items: JSON.stringify(newItems)
+  })
+  return { blob, filename: `Export_SpecExcel_当前筛选结果.${seriesIds.length > 1 ? 'zip' : 'xlsx'}` }
 }
 
 // 批量修改

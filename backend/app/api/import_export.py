@@ -6,7 +6,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 from sqlalchemy.exc import IntegrityError
-from typing import Optional
+from typing import Literal, Optional
 from pydantic import BaseModel, Field
 import io
 import json
@@ -26,6 +26,7 @@ class ExportRequest(BaseModel):
     search: Optional[str] = None
     model_ids: Optional[str] = None
     visible_fields: Optional[str] = None
+    visible_item_fields: list[Literal["rd_name", "v_code", "ipn", "zh_desc", "en_desc"]] | None = None
     draft_changes: Optional[str] = None
     deleted_items: Optional[str] = None
     new_items: Optional[str] = None
@@ -47,6 +48,7 @@ from app.services.config_workbook import (
     CONFIG_FIELDS,
     config_item_fingerprint,
     load_config_workbook,
+    mark_current_view_export,
     merged_cell_starts,
     parse_config_categories,
     parse_config_rows,
@@ -1467,6 +1469,20 @@ async def _export_series_excel(body: ExportRequest, db: AsyncSession):
     else:
         field_list = list(ALL_CONFIG_FIELDS)
     field_count = len(field_list)
+    current_view = body.visible_item_fields is not None
+    item_columns = {
+        "rd_name": ("研发名称", 35),
+        "v_code": ("V代码", 12),
+        "ipn": ("IPN号", 12),
+        "zh_desc": ("中文描述", 20),
+        "en_desc": ("英文描述", 20),
+    }
+    item_fields = list(dict.fromkeys(body.visible_item_fields)) if current_view else list(item_columns)
+    first_model_column = len(item_fields) + 1
+    requested_models = [int(value) for value in (model_ids or "").split(",") if value.strip()]
+    requested_items = [int(value) for value in (item_ids or "").split(",") if value.strip()]
+    if current_view and (not requested_items or not requested_models or not visible_fields or not field_count):
+        raise HTTPException(status_code=400, detail="当前视图没有数据可导出")
 
     # 解析草稿变更记录
     draft_changes_map = {}
@@ -1504,25 +1520,24 @@ async def _export_series_excel(body: ExportRequest, db: AsyncSession):
 
     # 获取型号（支持按 model_ids 筛选）
     models_query = select(ProductModel).where(active_model_filter()).where(ProductModel.series_id == series_id)
-    if model_ids:
-        id_list = [int(x.strip()) for x in model_ids.split(',') if x.strip()]
-        if id_list:
-            models_query = models_query.where(ProductModel.id.in_(id_list))
+    if requested_models:
+        models_query = models_query.where(ProductModel.id.in_(requested_models))
     models_query = models_query.order_by(ProductModel.sort_order)
     models_result = await db.execute(models_query)
     models = models_result.scalars().all()
 
     if not models:
         raise HTTPException(status_code=400, detail="该系列下没有产品型号")
+    if current_view:
+        model_order = {model_id: position for position, model_id in enumerate(requested_models)}
+        models = sorted(models, key=lambda model: model_order[model.id])
 
     identity_metadata = await model_identity_metadata(db, [m.id for m in models])
 
     # 获取配置项（按 item_ids 筛选——所见即所得；无 item_ids 时回退到 categories/search）
     items_query = select(ConfigItem).order_by(ConfigItem.row_index)
-    if item_ids:
-        id_list = [int(x.strip()) for x in item_ids.split(',') if x.strip()]
-        if id_list:
-            items_query = items_query.where(ConfigItem.id.in_(id_list))
+    if requested_items:
+        items_query = items_query.where(ConfigItem.id.in_(requested_items))
     else:
         if categories:
             category_list = [c.strip() for c in categories.split(',') if c.strip()]
@@ -1541,17 +1556,15 @@ async def _export_series_excel(body: ExportRequest, db: AsyncSession):
 
     items_result = await db.execute(items_query)
     items = items_result.scalars().all()
-    items = [
-        item
-        for item in items
-        if not all(f"{item.id}_{model.id}" in deleted_items_map for model in models)
-    ]
-    excluded_pairs = [
-        (item.id, model.id)
-        for item in items
-        for model in models
-        if f"{item.id}_{model.id}" in deleted_items_map
-    ]
+    if current_view:
+        item_order = {item_id: position for position, item_id in enumerate(requested_items)}
+        items = sorted(items, key=lambda item: item_order[item.id])
+    else:
+        items = [
+            item
+            for item in items
+            if not all(f"{item.id}_{model.id}" in deleted_items_map for model in models)
+        ]
 
     # 获取配置值
     model_id_list = [m.id for m in models]
@@ -1590,20 +1603,19 @@ async def _export_series_excel(body: ExportRequest, db: AsyncSession):
     updated_fill = PatternFill(start_color="FFEB9C", end_color="FFEB9C", fill_type="solid")
 
     # 第1行：产品系列
-    ws.cell(row=1, column=1, value="研发名称")
-    ws.cell(row=1, column=2, value="V代码")
-    ws.cell(row=1, column=3, value="IPN号")
-    ws.cell(row=1, column=4, value="中文描述")
-    ws.cell(row=1, column=5, value="英文描述")
+    for col, field in enumerate(item_fields, 1):
+        label, width = item_columns[field]
+        ws.cell(row=1, column=col, value=label)
+        ws.column_dimensions[get_column_letter(col)].width = width
 
-    col = 6
+    col = first_model_column
     for model in models:
         ws.cell(row=1, column=col, value=series.name)
         ws.merge_cells(start_row=1, start_column=col, end_row=1, end_column=col + field_count - 1)
         col += field_count
 
     # 第2行：产品型号
-    col = 6
+    col = first_model_column
     for model in models:
         source_uuid = identity_metadata.get(model.id, {}).get("source_uuid")
         ws.cell(row=2, column=col, value=f"{model.name}//{source_uuid}" if source_uuid else model.name)
@@ -1611,13 +1623,7 @@ async def _export_series_excel(body: ExportRequest, db: AsyncSession):
         col += field_count
 
     # 第3行：配置状态
-    ws.cell(row=3, column=1, value="")  # A列
-    ws.cell(row=3, column=2, value="")  # B列
-    ws.cell(row=3, column=3, value="")  # C列
-    ws.cell(row=3, column=4, value="")  # D列
-    ws.cell(row=3, column=5, value="")  # E列
-
-    col = 6
+    col = first_model_column
     for _ in models:
         for fi, field_name in enumerate(field_list):
             ws.cell(row=3, column=col + fi, value=FIELD_LABELS[field_name])
@@ -1639,7 +1645,7 @@ async def _export_series_excel(body: ExportRequest, db: AsyncSession):
 
     for item in items:
         # 如果分类变化，插入分类行
-        if item.category and item.category != current_category:
+        if not current_view and item.category and item.category != current_category:
             current_category = item.category
             ws.cell(row=row_idx, column=1, value=current_category)
             ws.merge_cells(start_row=row_idx, start_column=1, end_row=row_idx, end_column=ws.max_column)
@@ -1649,28 +1655,28 @@ async def _export_series_excel(body: ExportRequest, db: AsyncSession):
             row_idx += 1
 
         # 写入固定列
-        ws.cell(row=row_idx, column=1, value=item.rd_name)
-        ws.cell(row=row_idx, column=2, value=item.v_code)
-        ws.cell(row=row_idx, column=3, value=item.ipn)
-        ws.cell(row=row_idx, column=4, value=item.zh_desc)
-        ws.cell(row=row_idx, column=5, value=item.en_desc)
-        item_refs[row_idx] = {
-            "id": item.id,
-            "fingerprint": config_item_fingerprint(item),
-        }
+        for col, field in enumerate(item_fields, 1):
+            ws.cell(row=row_idx, column=col, value=getattr(item, field))
+        if not current_view:
+            item_refs[row_idx] = {
+                "id": item.id,
+                "fingerprint": config_item_fingerprint(item),
+            }
 
         # 写入配置值（仅可见列，含样式：绿=新增，红+删除线=删除，黄=修改）
-        col = 6
+        col = first_model_column
         for model in models:
             model_val = value_map.get(item.id, {}).get(model.id)
             item_model_key = f"{item.id}_{model.id}"
             is_deleted = item_model_key in deleted_items_map
+            deleted_snapshot = deleted_items_map.get(item_model_key)
             is_new = item_model_key in new_items_map
             for fi, field_name in enumerate(field_list):
                 cell = ws.cell(row=row_idx, column=col + fi)
-                # 基础值：优先从删除快照取（因为删除了，DB值可能已不可靠）
                 if is_deleted:
-                    raw_value = None
+                    raw_value = deleted_snapshot.get(field_name) if current_view and isinstance(deleted_snapshot, dict) else None
+                    if raw_value in ("N/A", "None"):
+                        raw_value = None
                 else:
                     raw_value = getattr(model_val, field_name, '') if model_val else ''
                 # 检查是否有逐格草稿变更
@@ -1715,27 +1721,29 @@ async def _export_series_excel(body: ExportRequest, db: AsyncSession):
         row_idx += 1
 
     # 设置列宽
-    ws.column_dimensions['A'].width = 35  # 研发名称
-    ws.column_dimensions['B'].width = 12  # V代码
-    ws.column_dimensions['C'].width = 12  # IPN号
-    ws.column_dimensions['D'].width = 20  # 中文描述
-    ws.column_dimensions['E'].width = 20  # 英文描述
-
-    col = 6
+    col = first_model_column
     for _ in models:
         for fi in range(field_count):
             ws.column_dimensions[get_column_letter(col + fi)].width = 12
         col += field_count
 
-    write_patch_metadata(
-        wb,
-        series_id=series.id,
-        item_ids=[item.id for item in items],
-        model_ids=[model.id for model in models],
-        fields=field_list,
-        item_refs=item_refs,
-        excluded_pairs=excluded_pairs,
-    )
+    if current_view:
+        mark_current_view_export(wb)
+    else:
+        write_patch_metadata(
+            wb,
+            series_id=series.id,
+            item_ids=[item.id for item in items],
+            model_ids=[model.id for model in models],
+            fields=field_list,
+            item_refs=item_refs,
+            excluded_pairs=[
+                (item.id, model.id)
+                for item in items
+                for model in models
+                if f"{item.id}_{model.id}" in deleted_items_map
+            ],
+        )
 
     # 保存到内存
     output = io.BytesIO()
