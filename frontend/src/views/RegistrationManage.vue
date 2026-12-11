@@ -326,10 +326,10 @@
                 <span>数据范围 <strong>{{ isOverseasNewAddress(overseasCountryCode) ? '新地址跟踪' : overseasCountryCode ? '注册历史' : '注册历史与在办跟踪' }}</strong></span>
               </div>
             </div>
-            <div ref="overseasTableRegion">
+            <div ref="overseasTableRegion" :style="{ '--registration-table-height': `${overseasTableMaxHeight}px` }">
               <el-table ref="overseasTable" :data="overseasRows"
-                :height="overseasTotal > overseasPageSize ? overseasTableMaxHeight : undefined"
-                :max-height="overseasTableMaxHeight"
+                :class="{ 'registration-paged-table': overseasTotal > overseasPageSize }"
+                max-height="var(--registration-table-height)"
                 row-key="id" border stripe empty-text="当前筛选无海外注册记录">
                 <el-table-column prop="country_code" label="国家/地区" min-width="150">
                   <template #default="scope">{{ formatOverseasRegistrationCountry(scope.row.country_code) }}</template>
@@ -2226,6 +2226,7 @@ onMounted(async () => {
 .unlinked { color: #b45309; }
 .probe-table { width: 100%; }
 .overseas-panel { padding: 16px; border: 1px solid #e5e7eb; border-radius: 10px; background: #fff; }
+.overseas-panel :deep(.registration-paged-table) { min-height: var(--registration-table-height); }
 .overseas-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .overseas-toolbar .el-select { width: 180px; }
 .overseas-toolbar .el-input { flex: 1 1 230px; width: auto; }

@@ -52,9 +52,10 @@
         <small>按同名型号和探头对齐。未列出表示在本次资料中未找到记录。</small>
       </div>
     </div>
-    <div v-if="result" ref="tableRegion">
+    <div v-if="result" ref="tableRegion" :style="{ '--registration-table-height': `${tableMaxHeight}px` }">
       <el-table ref="table" :data="pageRows" border :row-key="rowKey"
-        :height="visibleRows.length > pageSize ? tableMaxHeight : undefined" :max-height="tableMaxHeight"
+        :class="{ 'registration-paged-table': visibleRows.length > pageSize }"
+        max-height="var(--registration-table-height)"
         :row-class-name="rowClass" :empty-text="emptyText">
         <el-table-column prop="model_name" label="注册型号" min-width="150" fixed="left" show-overflow-tooltip />
         <el-table-column prop="probe_model" label="探头型号" min-width="124" show-overflow-tooltip>

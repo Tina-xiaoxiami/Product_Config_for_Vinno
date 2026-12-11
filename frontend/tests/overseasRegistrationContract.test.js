@@ -70,6 +70,19 @@ test('the overseas table fits above its pager and returns to the first row when 
   assert.deepEqual(resets, [0, 0])
 })
 
+test('both overseas tables share one CSS height limit so the initial cap cannot override later measurements', () => {
+  const views = [
+    [read('../src/views/RegistrationManage.vue'), 'overseasTable'],
+    [read('../src/components/OverseasRegistrationCompare.vue'), 'table']
+  ]
+  for (const [view, refName] of views) {
+    const table = view.match(new RegExp(`<el-table ref="${refName}"[\\s\\S]*?>[ \\t]*\\n`))?.[0]
+    assert.match(table, /max-height="var\(--registration-table-height\)"/)
+    assert.doesNotMatch(table, /\s:height=/)
+    assert.match(view, /'--registration-table-height':/)
+  }
+})
+
 test('registration management exposes a generic source-row review center', () => {
   const view = read('../src/views/RegistrationManage.vue')
   const api = read('../src/api/data.js')
