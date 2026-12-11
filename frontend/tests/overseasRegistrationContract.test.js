@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import { registrationComparisonKey, registrationModelOptions } from '../src/utils/overseasRegistrationModels.js'
 
 
 const read = relativePath => readFileSync(new URL(relativePath, import.meta.url), 'utf8')
@@ -37,4 +38,16 @@ test('registration management exposes a generic source-row review center', () =>
   assert.match(api, /api\.get\('\/knowledge\/review-batches'/)
   assert.match(api, /api\.get\('\/knowledge\/review-items'/)
   assert.match(api, /api\.put\(`\/knowledge\/review-items\/\$\{id\}`/)
+})
+
+test('the model picker uses options from the selected country, and only coalesces normalized names in comparison mode', () => {
+  const rows = [
+    { country_code: 'IN', model_name: 'E10', model_key: 'e10', comparison_key: 'e10' },
+    { country_code: 'TH', model_name: 'E10P', model_key: 'e10p', comparison_key: 'e10p' },
+    { country_code: 'CE', model_name: 'VINNO E10', model_key: 'vinno e10', comparison_key: 'e10' }
+  ]
+  assert.deepEqual(registrationModelOptions(rows, ['IN']), [{ key: 'e10', name: 'E10' }])
+  assert.deepEqual(registrationModelOptions(rows, ['CE', 'IN'], 'comparison_key'), [{ key: 'e10', name: 'E10' }])
+  assert.equal(registrationComparisonKey(' ＶＩＮＮＯ　Ｅ１０Ｐ '), 'e10p')
+  assert.notEqual(registrationComparisonKey('VINNO E10P'), registrationComparisonKey('E10'))
 })

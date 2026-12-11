@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import sqlite3
 
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.overseas_registration_preview import (
@@ -767,6 +767,7 @@ async def list_overseas_registration_relations(
     query: str | None,
     skip: int,
     limit: int,
+    model_keys: list[str] | None = None,
 ) -> tuple[list[dict], int]:
     cleaned_query = str(query or "").strip()
     params = {
@@ -774,6 +775,7 @@ async def list_overseas_registration_relations(
         "search_pattern": f"%{cleaned_query}%" if cleaned_query else None,
         "skip": skip,
         "limit": limit,
+        "model_keys": model_keys or [],
     }
     filters = """
         snapshot.status = 'active'
@@ -784,8 +786,15 @@ async def list_overseas_registration_relations(
             OR relation.probe_model LIKE :search_pattern
         )
     """
+    if model_keys:
+        filters += " AND relation.normalized_model IN :model_keys"
+
+    def scoped_query(sql: str):
+        statement = text(sql)
+        return statement.bindparams(bindparam("model_keys", expanding=True)) if model_keys else statement
+
     total_result = await session.execute(
-        text(
+        scoped_query(
             f"""
             SELECT COUNT(*)
             FROM overseas_registration_relations relation
@@ -796,7 +805,7 @@ async def list_overseas_registration_relations(
         params,
     )
     result = await session.execute(
-        text(
+        scoped_query(
             f"""
             SELECT relation.id, relation.country_code, relation.model_name,
                    relation.probe_model, relation.registration_status,
@@ -810,7 +819,7 @@ async def list_overseas_registration_relations(
             FROM overseas_registration_relations relation
             JOIN overseas_registration_snapshots snapshot ON snapshot.id = relation.snapshot_id
             WHERE {filters}
-            ORDER BY relation.country_code, relation.model_name, relation.probe_model
+            ORDER BY relation.country_code, relation.model_name, relation.probe_model, relation.id
             LIMIT :limit OFFSET :skip
             """
         ),

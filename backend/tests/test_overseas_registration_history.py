@@ -1,4 +1,5 @@
 import hashlib
+import json
 from dataclasses import replace
 from pathlib import Path
 import sqlite3
@@ -23,6 +24,7 @@ from app.services.overseas_registration_history import (
     register_controlled_overseas_tracking_document,
     stage_overseas_registration_snapshot,
 )
+from app.services import overseas_registration_comparison as comparison
 from app.services.overseas_registration_preview import (
     MasterDataMatch,
     OverseasMasterDataMatchPreview,
@@ -123,6 +125,85 @@ def _matches():
         ),
         summary={},
     )
+
+
+@pytest.mark.asyncio
+async def test_compare_ce_with_a_country_and_filter_by_registered_model(tmp_path, monkeypatch):
+    controlled_file = tmp_path / "controlled.xls"
+    controlled_file.write_bytes(b"country tracking fixture")
+    database_path = tmp_path / "registrations.db"
+    _create_database(database_path, controlled_file)
+    migrate_overseas_registration_history_schema(database_path)
+    preview = _preview(controlled_file)
+    relevant, unrelated = preview.relations
+    staged = stage_overseas_registration_snapshot(
+        database_path,
+        preview=replace(preview, relations=(
+            relevant, replace(relevant, probe_model="LOCAL", source_ref="Country!D4"),
+            replace(relevant, address_version="new", source_ref="Country!D8"),
+            replace(unrelated, jurisdiction_code="TH"),
+        )),
+        matches=_matches(),
+        source_document_id=1,
+    )
+    publish_overseas_registration_snapshot(database_path, snapshot_id=staged["snapshot_id"], confirmed_by="owner")
+
+    ce_pdf = tmp_path / "reference.pdf"
+    ce_pdf.write_bytes(b"%PDF-1.4 test source")
+    (tmp_path / comparison.CE_INDEX_NAME).write_text(json.dumps({
+        "source_file": ce_pdf.name, "source_sha256": hashlib.sha256(ce_pdf.read_bytes()).hexdigest(),
+        "title": "MDR test", "date": "2026-04-29",
+        "groups": [{"model_pages": {"VINNO V10": 3}, "probe_pages": [2, 3], "probes": ["S2-9C", "CE-ONLY"]}],
+    }), encoding="utf-8")
+    monkeypatch.setattr(comparison, "CE_REFERENCE_DIR", tmp_path)
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{database_path}")
+    session_factory = async_sessionmaker(engine, expire_on_commit=False)
+    app = FastAPI()
+    app.include_router(registration.router)
+
+    async def database():
+        async with session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = database
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            options = (await client.get("/overseas/models", params={"include_ce": True})).json()
+            assert {(item["country_code"], item["comparison_key"]) for item in options} == {
+                ("TH", "v10"), ("TH", "a3"), ("CE", "v10"),
+            }
+            filtered = (await client.get("/overseas/relations", params={
+                "country_code": "TH", "model_key": "v10", "limit": 1, "skip": 1,
+            })).json()
+            assert filtered["total"] == 3
+            assert len(filtered["items"]) == 1 and filtered["items"][0]["model_name"] == "V10"
+            response = await client.get("/overseas/comparison", params={"left": "CE", "right": "TH"})
+            assert response.status_code == 200
+            result = response.json()
+            assert result["left_available"] and result["right_available"]
+            rows = {row["probe_model"]: row for row in result["rows"]}
+            assert {probe: row["status"] for probe, row in rows.items()} == {
+                "A2-5C": "unpaired", "CE-ONLY": "left_only", "LOCAL": "right_only", "S2-9C": "both",
+            }
+            assert rows["S2-9C"]["left"]["ce_page"] == 2
+            assert rows["S2-9C"]["left"]["source_refs"] == ["机型第 3 页", "探头第 2、3 页"]
+            assert len(rows["S2-9C"]["right"]["source_refs"]) == 2
+            scoped = (await client.get("/overseas/comparison", params={
+                "left": "CE", "right": "TH", "model_key": "v10", "q": "LOCAL",
+            })).json()
+            assert [row["status"] for row in scoped["rows"]] == ["right_only"]
+            assert (await client.get("/overseas/comparison", params={"left": "TH", "right": "TH"})).status_code == 422
+            assert (await client.get("/overseas/ce-reference")).content == ce_pdf.read_bytes()
+            ce_pdf.write_bytes(b"changed version")
+            assert (await client.get("/overseas/ce-reference")).status_code == 409
+            ce_pdf.unlink()
+            (tmp_path / comparison.CE_INDEX_NAME).unlink()
+            missing = (await client.get("/overseas/comparison", params={"left": "CE", "right": "TH"})).json()
+            assert not missing["left_available"]
+            assert {row["status"] for row in missing["rows"]} == {"unpaired"}
+    finally:
+        await engine.dispose()
 
 
 def test_history_orm_does_not_take_columns_from_product_registration_links():

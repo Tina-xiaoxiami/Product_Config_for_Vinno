@@ -91,6 +91,13 @@ from app.services.overseas_registration_history import (
     rebuild_overseas_registration_draft,
     stage_overseas_registration_snapshot,
 )
+from app.services.overseas_registration_comparison import (
+    OverseasRegistrationComparison,
+    RegistrationModelOption,
+    compare_overseas_registrations,
+    list_overseas_model_options,
+    load_ce_reference,
+)
 from app.services.overseas_registration_preview import (
     build_overseas_registration_preview,
     match_overseas_registration_master_data,
@@ -134,6 +141,7 @@ async def overseas_registration_relations(
     q: str | None = Query(None, max_length=200),
     skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=500),
+    model_key: list[str] = Query(default=[], max_length=600),
     db: AsyncSession = Depends(get_db),
 ):
     items, total = await list_overseas_registration_relations(
@@ -142,10 +150,48 @@ async def overseas_registration_relations(
         query=q,
         skip=skip,
         limit=limit,
+        model_keys=model_key,
     )
     return OverseasRegistrationRelationList(
         items=items, total=total, skip=skip, limit=limit
     )
+
+
+@router.get("/overseas/models", response_model=list[RegistrationModelOption])
+async def overseas_registration_model_options(
+    include_ce: bool = False, db: AsyncSession = Depends(get_db),
+):
+    try:
+        return await list_overseas_model_options(db, include_ce=include_ce)
+    except (OSError, ValueError) as error:
+        raise HTTPException(status_code=409, detail="无法读取受控 CE 对比基准，请核对原件与版本") from error
+
+
+@router.get("/overseas/comparison", response_model=OverseasRegistrationComparison)
+async def overseas_registration_comparison(
+    left: str = Query(pattern="^[A-Z]{2}$"),
+    right: str = Query(pattern="^[A-Z]{2}$"),
+    model_key: list[str] = Query(default=[], max_length=600),
+    q: str | None = Query(None, max_length=200),
+    db: AsyncSession = Depends(get_db),
+):
+    if left == right:
+        raise HTTPException(status_code=422, detail="请选择两个不同的国家或地区")
+    try:
+        return await compare_overseas_registrations(db, left=left, right=right, model_keys=model_key, query=q)
+    except (OSError, ValueError) as error:
+        raise HTTPException(status_code=409, detail="无法读取受控 CE 对比基准，请核对原件与版本") from error
+
+
+@router.get("/overseas/ce-reference")
+async def overseas_ce_reference():
+    try:
+        reference = await asyncio.to_thread(load_ce_reference)
+    except (OSError, ValueError) as error:
+        raise HTTPException(status_code=409, detail="无法读取受控 CE 对比原件") from error
+    if reference is None:
+        raise HTTPException(status_code=404, detail="尚无受控 CE 对比原件")
+    return FileResponse(reference[1], media_type="application/pdf")
 
 
 @router.get(

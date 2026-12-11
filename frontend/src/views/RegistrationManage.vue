@@ -233,7 +233,7 @@
         <section
           data-testid="overseas-registration-query"
           class="overseas-panel"
-          v-loading="overseasLoading"
+          v-loading="overseasMode === 'query' && overseasLoading"
         >
           <el-alert
             title="这里显示国家－型号－探头的仅注册历史数据，可用于注册查询，但不会进入当前配置管理列表。"
@@ -288,14 +288,28 @@
               基于此快照重建草稿
             </el-button>
           </div>
-          <div class="toolbar overseas-toolbar">
+          <div class="overseas-mode-toolbar">
+            <el-radio-group v-model="overseasMode" aria-label="海外注册查询模式">
+              <el-radio-button value="query">单国查询</el-radio-button>
+              <el-radio-button value="compare">国家/地区对比</el-radio-button>
+            </el-radio-group>
+            <el-button @click="openNameMappings">名称映射</el-button>
+          </div>
+          <OverseasRegistrationCompare
+            v-if="overseasMode === 'compare'"
+            :countries="overseasCountries"
+            :initial-country="overseasCountryCode"
+            :snapshot-id="overseasActiveSnapshot?.id"
+          />
+          <template v-else>
+          <div class="overseas-toolbar">
             <el-select
               v-model="overseasCountryCode"
               clearable
               filterable
               placeholder="全部国家"
               aria-label="海外注册国家"
-              @change="loadOverseasRelations"
+              @change="changeOverseasCountry"
             >
               <el-option
                 v-for="country in overseasCountries"
@@ -304,24 +318,36 @@
                 :value="country.country_code"
               />
             </el-select>
+            <el-select
+              v-model="overseasModelKeys"
+              multiple
+              clearable
+              filterable
+              collapse-tags
+              collapse-tags-tooltip
+              aria-label="注册型号筛选"
+              placeholder="选择注册型号（可多选）"
+              @change="runOverseasQuery"
+            >
+              <el-option v-for="model in overseasModelOptions" :key="model.key" :label="model.name" :value="model.key" />
+            </el-select>
             <el-input
               v-model="overseasQuery"
               clearable
               placeholder="搜索型号或探头型号"
               :prefix-icon="Search"
-              @keyup.enter="loadOverseasRelations"
-              @clear="loadOverseasRelations"
+              @keyup.enter="runOverseasQuery"
+              @clear="runOverseasQuery"
             />
-            <el-button type="primary" :icon="Search" @click="loadOverseasRelations">
+            <el-button type="primary" :icon="Search" @click="runOverseasQuery">
               查询
             </el-button>
-            <el-button @click="openNameMappings">名称映射</el-button>
           </div>
           <div class="summary-row">
             <span>查询结果 <strong>{{ overseasTotal }}</strong></span>
             <span>数据范围 <strong>注册历史</strong></span>
           </div>
-          <el-table :data="overseasRows" border stripe empty-text="暂无已发布的海外注册数据">
+          <el-table :data="overseasRows" border stripe empty-text="当前筛选无海外注册记录">
             <el-table-column prop="country_code" label="国家/地区" min-width="150">
               <template #default="scope">{{ formatCountryCode(scope.row.country_code) }}</template>
             </el-table-column>
@@ -356,6 +382,16 @@
               </template>
             </el-table-column>
           </el-table>
+          <el-pagination
+            v-if="overseasTotal > overseasPageSize"
+            v-model:current-page="overseasPage"
+            :page-size="overseasPageSize"
+            :total="overseasTotal"
+            layout="prev, pager, next, total"
+            class="review-pagination"
+            @current-change="loadOverseasRelations"
+          />
+          </template>
         </section>
       </el-tab-pane>
 
@@ -1080,6 +1116,8 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { formatCountryCode } from '../utils/countryNames.js'
+import { registrationModelOptions } from '../utils/overseasRegistrationModels.js'
+import OverseasRegistrationCompare from '../components/OverseasRegistrationCompare.vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Search, UploadFilled, View } from '@element-plus/icons-vue'
 import {
@@ -1098,6 +1136,7 @@ import {
   getRegistrationPackageVersions,
   openRegistrationArtifactLocally,
   getOverseasRegistrationCountries,
+  getOverseasRegistrationModels,
   getOverseasRegistrationRelations,
   getOverseasRegistrationSnapshots,
   getOverseasNameMappings,
@@ -1142,11 +1181,22 @@ let differencePreviewSequence = 0
 let certificateAutofill = {}
 const publishing = ref(false)
 const overseasLoading = ref(false)
+const overseasMode = ref('query')
 const overseasCountries = ref([])
 const overseasCountryCode = ref('')
+const overseasModels = ref([])
+const overseasModelKeys = ref([])
+const overseasModelOptions = computed(() => registrationModelOptions(
+  overseasModels.value,
+  overseasCountryCode.value ? [overseasCountryCode.value] : overseasCountries.value.map(country => country.country_code)
+))
 const overseasQuery = ref('')
+const overseasAppliedQuery = ref('')
 const overseasRows = ref([])
 const overseasTotal = ref(0)
+const overseasPage = ref(1)
+const overseasPageSize = 100
+let overseasQuerySequence = 0
 const dataReviewLoading = ref(false)
 const dataReviewBatches = ref([])
 const selectedReviewBatchKey = ref('')
@@ -1529,28 +1579,46 @@ const publishOverseasDraft = async () => {
 }
 
 const loadOverseasRelations = async () => {
+  const sequence = ++overseasQuerySequence
   overseasLoading.value = true
   try {
     const result = await getOverseasRegistrationRelations({
       country_code: overseasCountryCode.value || undefined,
-      q: overseasQuery.value || undefined,
-      limit: 500
+      model_key: overseasModelKeys.value,
+      q: overseasAppliedQuery.value || undefined,
+      skip: (overseasPage.value - 1) * overseasPageSize,
+      limit: overseasPageSize
     })
+    if (sequence !== overseasQuerySequence) return
     overseasRows.value = result.items || []
     overseasTotal.value = result.total || 0
   } catch {
+    if (sequence !== overseasQuerySequence) return
     overseasRows.value = []
     overseasTotal.value = 0
     ElMessage.error('海外注册数据加载失败')
   } finally {
-    overseasLoading.value = false
+    if (sequence === overseasQuerySequence) overseasLoading.value = false
   }
+}
+
+const runOverseasQuery = () => {
+  overseasAppliedQuery.value = overseasQuery.value.trim()
+  overseasPage.value = 1
+  return loadOverseasRelations()
+}
+
+const changeOverseasCountry = () => {
+  const available = new Set(overseasModelOptions.value.map(model => model.key))
+  overseasModelKeys.value = overseasModelKeys.value.filter(key => available.has(key))
+  return runOverseasQuery()
 }
 
 const loadOverseasCountries = async () => {
   try {
-    const result = await getOverseasRegistrationCountries()
+    const [result, models] = await Promise.all([getOverseasRegistrationCountries(), getOverseasRegistrationModels()])
     overseasCountries.value = result.items || []
+    overseasModels.value = models || []
   } catch {
     overseasCountries.value = []
     ElMessage.error('海外注册国家列表加载失败')
@@ -2085,7 +2153,10 @@ onMounted(async () => {
 .unlinked { color: #b45309; }
 .probe-table { width: 100%; }
 .overseas-panel { padding: 16px; border: 1px solid #e5e7eb; border-radius: 10px; background: #fff; }
-.overseas-toolbar { margin-bottom: 0; }
+.overseas-mode-toolbar, .overseas-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.overseas-mode-toolbar { margin-bottom: 10px; }
+.overseas-toolbar .el-select { width: 205px; }
+.overseas-toolbar .el-input { flex: 1 1 230px; width: auto; }
 .overseas-snapshot-row { margin-top: 10px; align-items: center; }
 .overseas-snapshot-row .el-button { margin-left: auto; }
 .overseas-publish-button { margin-top: 6px; }
