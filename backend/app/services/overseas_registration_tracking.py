@@ -3,10 +3,11 @@
 import json
 import re
 
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.overseas_registration_preview import (
+    NEW_ADDRESS_WORKSHEETS,
     evaluate_overseas_row_issues,
     resolve_overseas_row_cells,
 )
@@ -54,11 +55,13 @@ async def new_address_scope_json(session: AsyncSession, scopes: tuple[str, ...] 
         JOIN overseas_registration_snapshots snapshot
           ON snapshot.id = item.batch_id AND snapshot.source_document_id = item.document_id AND snapshot.status = 'active'
         WHERE item.data_type = 'overseas_registration_row'
-          AND item.source_ref LIKE '新地址注册!%'
+          AND substr(item.source_ref, 1, instr(item.source_ref, '!') - 1) IN :new_address_sheets
           AND (item.review_status <> 'excluded' OR item.updated_by IS NULL)
           AND json_extract(item.effective_payload_json, '$.registration_status') IN ('new_address_scope', 'in_progress')
         ORDER BY item.id
-    """))).mappings().all()
+    """).bindparams(bindparam("new_address_sheets", expanding=True)), {
+        "new_address_sheets": NEW_ADDRESS_WORKSHEETS,
+    })).mappings().all()
     if not source_rows:
         return "[]"
     series = {

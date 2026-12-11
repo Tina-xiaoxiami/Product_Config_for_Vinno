@@ -131,7 +131,10 @@ def _matches():
 
 
 @pytest.mark.asyncio
-async def test_new_address_scope_is_queryable_alongside_and_separately_from_completed_history(tmp_path):
+@pytest.mark.parametrize("new_address_sheet", ["新地址注册", "新地址注册-进行中"])
+async def test_new_address_scope_is_queryable_alongside_and_separately_from_completed_history(
+    tmp_path, new_address_sheet
+):
     file = tmp_path / "overseas-fixture.xlsx"
     workbook = openpyxl.Workbook()
     workbook.active.title = "已完成注册"
@@ -140,7 +143,7 @@ async def test_new_address_scope_is_queryable_alongside_and_separately_from_comp
     waiting = workbook.create_sheet("进行中-暂未收到销售反馈")
     waiting.append(["国家", "机型", "探头"])
     waiting.append(["泰国", "VINNO 10", "D3-6C"])
-    new_address = workbook.create_sheet("新地址注册")
+    new_address = workbook.create_sheet(new_address_sheet)
     for row in [
         ["国家", "机型", "探头"],
         ["泰国", "V10 series", "F2-5C"],
@@ -162,7 +165,8 @@ async def test_new_address_scope_is_queryable_alongside_and_separately_from_comp
     )
     with sqlite3.connect(database_path) as connection:
         connection.execute(
-            "UPDATE data_review_items SET review_status='excluded', updated_by='reviewer' WHERE source_ref='新地址注册!A6:C6'"
+            "UPDATE data_review_items SET review_status='excluded', updated_by='reviewer' WHERE source_ref=?",
+            (f"{new_address_sheet}!A6:C6",),
         )
     assert staged["relation_count"] == 1
 
@@ -188,7 +192,8 @@ async def test_new_address_scope_is_queryable_alongside_and_separately_from_comp
             assert (item["registration_status"], item["probe_model"], item["data_scope"]) == (
                 "in_progress", "F2-5C", "registration_tracking",
             )
-            assert item["source_ref"] == "新地址注册!A2:C2" and not item["visible_in_current_config"]
+            assert item["source_ref"] == f"{new_address_sheet}!A2:C2"
+            assert not item["visible_in_current_config"]
             options = (await client.get("/overseas/models")).json()
             assert {option["model_name"] for option in options if option["country_code"] == "TH-NEW"} == {
                 "VINNO 10", "X99 Series", "P5",
