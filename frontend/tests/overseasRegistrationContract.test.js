@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { effectScope, nextTick, ref } from 'vue'
-import { registrationComparisonKey, registrationModelOptions } from '../src/utils/overseasRegistrationModels.js'
+import { registrationComparisonKey, registrationComparisonSeriesOptions, registrationModelOptions } from '../src/utils/overseasRegistrationModels.js'
 import { useRegistrationTableViewport } from '../src/utils/useRegistrationTableViewport.js'
 
 
@@ -112,4 +112,32 @@ test('the model picker uses options from the selected country, and only coalesce
   assert.deepEqual(registrationModelOptions(rows, ['CE', 'IN'], 'comparison_key'), [{ key: 'e10', name: 'E10' }])
   assert.equal(registrationComparisonKey(' ＶＩＮＮＯ　Ｅ１０Ｐ '), 'e10p')
   assert.notEqual(registrationComparisonKey('VINNO E10P'), registrationComparisonKey('E10'))
+})
+
+test('the series picker follows the comparison country, including its separate new-address scope', () => {
+  const rows = [
+    { country_code: 'CE', comparison_key: 'e30' },
+    { country_code: 'CE', comparison_key: 'a6' },
+    { country_code: 'CE', comparison_key: 'r300' },
+    { country_code: 'IN', comparison_key: 'e10' },
+    { country_code: 'IN', comparison_key: 'g86' },
+    { country_code: 'IN-NEW', comparison_key: 'r300' },
+    { country_code: 'IN-NEW', comparison_key: 'x series', model_name: 'X Series', tracking_scope_status: 'needs_review' }
+  ]
+  const definitions = [
+    { source_name: 'A6 series', target_models: ['A6'] },
+    { source_name: 'E20 series', target_models: ['E10', 'E30'] },
+    { source_name: 'G86 series', target_models: ['G86'] },
+    { source_name: 'R series', target_models: ['R300'] }
+  ]
+  const india = registrationComparisonSeriesOptions(rows, definitions, 'CE', 'IN')
+  assert.deepEqual(india.map(option => option.source_name), ['E20 series', 'G86 series'])
+  assert.deepEqual([...india[0].keys], ['e10', 'e30'])
+  const newAddress = registrationComparisonSeriesOptions(rows, definitions, 'CE', 'IN-NEW')
+  assert.deepEqual(newAddress.map(option => option.source_name), ['R series', 'X Series'])
+  assert.deepEqual(registrationComparisonSeriesOptions(rows, definitions, 'IN-NEW', 'IN'), [
+    { source_name: 'E20 series', keys: new Set(['e10']) },
+    { source_name: 'G86 series', keys: new Set(['g86']) }
+  ])
+  assert.deepEqual(registrationComparisonSeriesOptions(rows, definitions, 'CE', ''), [])
 })

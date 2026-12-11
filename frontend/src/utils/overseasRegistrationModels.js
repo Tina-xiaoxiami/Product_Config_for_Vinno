@@ -11,3 +11,30 @@ export function registrationModelOptions(rows, countries, key = 'model_key') {
 export function registrationComparisonKey(name) {
   return name.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase().replace(/^vinno /, '')
 }
+
+export function registrationComparisonSeriesOptions(rows, definitions, baseCountry, comparisonCountry) {
+  if (!comparisonCountry) return []
+  const targetModels = rows.filter(row => row.country_code === comparisonCountry)
+  const targetKeys = new Set(targetModels.map(row => row.comparison_key))
+  const pairKeys = new Set(rows.filter(row =>
+    row.country_code === baseCountry || row.country_code === comparisonCountry
+  ).map(row => row.comparison_key))
+  const series = new Map()
+
+  for (const definition of definitions) {
+    const keys = definition.target_models.map(registrationComparisonKey)
+    if (keys.some(key => targetKeys.has(key))) {
+      series.set(definition.source_name, {
+        source_name: definition.source_name,
+        keys: new Set(keys.filter(key => pairKeys.has(key)))
+      })
+    }
+  }
+  for (const model of targetModels) {
+    if (model.tracking_scope_status !== 'needs_review' || !/series|系列/i.test(model.model_name)) continue
+    const name = model.model_name
+    if (!series.has(name)) series.set(name, { source_name: name, keys: new Set() })
+    series.get(name).keys.add(model.comparison_key)
+  }
+  return [...series.values()]
+}

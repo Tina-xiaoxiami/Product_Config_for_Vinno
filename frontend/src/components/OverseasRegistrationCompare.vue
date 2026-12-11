@@ -13,7 +13,7 @@
           <el-option v-for="country in countryOptions" :key="country.country_code" :value="country.country_code"
             :label="countryName(country.country_code)" :disabled="country.country_code === left" />
         </el-select>
-        <el-select v-model="series" filterable clearable aria-label="注册系列筛选" placeholder="选择系列">
+        <el-select v-model="series" filterable clearable :disabled="!right" aria-label="注册系列筛选" placeholder="选择系列">
           <el-option v-for="option in seriesOptions" :key="option.source_name"
             :value="option.source_name" :label="option.source_name" />
         </el-select>
@@ -102,8 +102,8 @@ import {
   getOverseasRegistrationModels,
   getOverseasRegistrationSeries
 } from '../api/data'
-import { formatOverseasRegistrationCountry, isOverseasNewAddress } from '../utils/countryNames'
-import { registrationComparisonKey, registrationModelOptions } from '../utils/overseasRegistrationModels'
+import { formatOverseasRegistrationCountry } from '../utils/countryNames'
+import { registrationComparisonSeriesOptions, registrationModelOptions } from '../utils/overseasRegistrationModels'
 import { useRegistrationTableViewport } from '../utils/useRegistrationTableViewport'
 
 const props = defineProps({
@@ -137,23 +137,9 @@ const countryName = formatOverseasRegistrationCountry
 const countryOptions = computed(() => props.countries.filter(country => country.country_code !== 'CE'))
 const comparisonSides = computed(() => [{ key: 'left', code: left.value }, { key: 'right', code: right.value }])
 const pairModels = computed(() => registrationModelOptions(options.value, [left.value, right.value], 'comparison_key'))
-const seriesOptions = computed(() => {
-  const available = new Set(pairModels.value.map(model => model.key))
-  const trackingScopes = [left.value, right.value].filter(isOverseasNewAddress)
-  const trackingModels = options.value.filter(option => trackingScopes.includes(option.country_code))
-  const keysForSeries = trackingScopes.length ? new Set(trackingModels.map(option => option.comparison_key)) : available
-  const definitions = seriesDefinitions.value.map(definition => ({
-    source_name: definition.source_name,
-    keys: new Set(definition.target_models.map(registrationComparisonKey).filter(key => available.has(key)))
-  })).filter(definition => [...definition.keys].some(key => keysForSeries.has(key)))
-  const byName = new Map(definitions.map(definition => [definition.source_name, definition]))
-  for (const option of trackingModels) {
-    if (option.tracking_scope_status !== 'needs_review' || !/series|系列/i.test(option.model_name)) continue
-    if (!byName.has(option.model_name)) byName.set(option.model_name, { source_name: option.model_name, keys: new Set() })
-    byName.get(option.model_name).keys.add(option.comparison_key)
-  }
-  return [...byName.values()]
-})
+const seriesOptions = computed(() =>
+  registrationComparisonSeriesOptions(options.value, seriesDefinitions.value, left.value, right.value)
+)
 const seriesKeys = computed(() => seriesOptions.value.find(option => option.source_name === series.value)?.keys)
 const modelOptions = computed(() => seriesKeys.value ? pairModels.value.filter(model => seriesKeys.value.has(model.key)) : pairModels.value)
 const scopedModelKeys = computed(() => modelKeys.value.length ? modelKeys.value : [...(seriesKeys.value || [])])
