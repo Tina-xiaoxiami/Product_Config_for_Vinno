@@ -34,6 +34,15 @@ METADATA_MARKER = "vinno-config-export"
 METADATA_VERSION = "1"
 
 
+def mark_current_view_export(workbook) -> None:
+    """Identify report workbooks so they cannot be imported as configuration."""
+    metadata = workbook.create_sheet(METADATA_SHEET)
+    metadata.append(("marker", METADATA_MARKER))
+    metadata.append(("version", METADATA_VERSION))
+    metadata.append(("mode", "view"))
+    metadata.sheet_state = "veryHidden"
+
+
 def load_config_workbook(content: bytes, filename: str, *, rich_text: bool = False):
     """Load an OOXML or legacy BIFF configuration workbook from an upload."""
 
@@ -119,6 +128,8 @@ def read_patch_metadata(workbook) -> dict | None:
         str(metadata.cell(row, 2).value or "").strip()
         for row in range(1, metadata.max_row + 1)
     }
+    if values.get("marker") == METADATA_MARKER and values.get("mode") == "view":
+        raise ValueError("当前视图导出的工作簿不能导入，请使用按导入原表导出的文件")
     if (
         values.get("marker") == METADATA_MARKER
         and values.get("version") == METADATA_VERSION

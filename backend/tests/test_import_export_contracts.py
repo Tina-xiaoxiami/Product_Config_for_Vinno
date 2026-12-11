@@ -1305,6 +1305,50 @@ async def test_partial_patch_does_not_remove_create_draft_for_hidden_values(db):
 
 
 @pytest.mark.asyncio
+async def test_current_view_export_uses_visible_columns_and_display_order(db):
+    await _seed_config(db)
+    db.add_all([
+        ConfigItem(id=2, category="Optional Features", row_index=6, ipn="200", rd_name="Second item"),
+        ProductModel(id=2, series_id=1, name="Other", sort_order=1),
+        ConfigValue(item_id=1, model_id=2, selection_config="OTHER"),
+    ])
+    await db.commit()
+
+    response = await export_excel(ExportRequest(
+        series_id=1, model_ids="2,1", item_ids="2,1", visible_fields="selection_config",
+        visible_item_fields=["ipn"],
+    ), db)
+    payload = await _response_bytes(response)
+    workbook = openpyxl.load_workbook(io.BytesIO(payload))
+    assert workbook.active.max_column == 3
+    rows = list(workbook.active.values)
+    assert rows[0] == ("IPN号", "China", "China")
+    assert rows[1][1] == "Other"
+    assert rows[2] == (None, "选型类别", "选型类别")
+    assert rows[-2:] == [("200", "-", "-"), ("100", "OTHER", "SELECT")]
+    assert "Second item" not in repr(rows)
+
+    with pytest.raises(HTTPException, match="当前视图") as preview_error:
+        await preview_import(UploadFile(filename="view.xlsx", file=io.BytesIO(payload)), db)
+    assert preview_error.value.status_code == 400
+    with pytest.raises(HTTPException, match="当前视图") as import_error:
+        await import_excel(UploadFile(filename="view.xlsx", file=io.BytesIO(payload)), series_name=None, db=db)
+    assert import_error.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_current_view_export_supports_hiding_all_item_columns(db):
+    await _seed_config(db)
+    response = await export_excel(ExportRequest(
+        series_id=1, model_ids="1", item_ids="1", visible_fields="selection_config", visible_item_fields=[],
+    ), db)
+    workbook = openpyxl.load_workbook(io.BytesIO(await _response_bytes(response)))
+    assert workbook.active.max_column == 1
+    assert workbook.active["A1"].value == "China"
+    assert workbook.active["A5"].value == "SELECT"
+
+
+@pytest.mark.asyncio
 async def test_draft_export_keeps_truthful_cells_and_excludes_deleted_rows(db):
     await _seed_config(db, with_snapshot=True)
     value = await db.scalar(select(ConfigValue).where(ConfigValue.item_id == 1))
@@ -1457,6 +1501,37 @@ async def test_multi_series_export_archives_shared_single_series_workbooks(db):
         preview = await preview_import(_upload(workbook, "archived.xlsx"), db)
         assert preview["summary"]["total_models"] == 1
     assert await db.scalar(select(func.count()).select_from(ConfigDraft)) == 0
+
+
+@pytest.mark.asyncio
+async def test_multi_series_current_view_is_one_workbook_with_side_by_side_models(db):
+    await _seed_config(db)
+    db.add_all([
+        ProductSeries(id=2, name="Oversea"),
+        ProductModel(id=2, series_id=2, name="M", sort_order=0),
+        ProductModel(id=3, series_id=2, name="Other", sort_order=1),
+    ])
+    await db.flush()
+    db.add_all([
+        ConfigValue(item_id=1, model_id=2, selection_config="OVERSEA", current_config="HIDDEN"),
+        ConfigValue(item_id=1, model_id=3, selection_config="OTHER"),
+        ConfigItem(id=2, category="Optional Features", row_index=6, ipn="200", rd_name="Filtered out"),
+    ])
+    await db.commit()
+    response = await export_excel(ExportRequest(
+        series_id=2, series_ids=[2, 1], model_ids="3,1,2", item_ids="1",
+        visible_fields="selection_config", visible_item_fields=["ipn"],
+    ), db)
+    assert response.media_type == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    assert response.headers["content-disposition"].endswith(".xlsx")
+    workbook = openpyxl.load_workbook(io.BytesIO(await _response_bytes(response)))
+    assert workbook.sheetnames == ["配置数据", "__VINNO_CONFIG_META__"]
+    rows = list(workbook.active.values)
+    assert rows[0] == ("IPN号", "Oversea", "Oversea", "China")
+    assert rows[1][1:3] == ("Other", "M")
+    assert rows[2] == (None, "选型类别", "选型类别", "选型类别")
+    assert rows[-1] == ("100", "OTHER", "OVERSEA", "SELECT")
+    assert len(rows) == 5
 
 
 @pytest.mark.asyncio
