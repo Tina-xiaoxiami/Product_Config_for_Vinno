@@ -236,13 +236,6 @@
           v-loading="overseasMode === 'query' && overseasLoading"
         >
           <el-alert
-            title="这里显示国家－型号－探头的仅注册历史数据，可用于注册查询，但不会进入当前配置管理列表。"
-            type="info"
-            :closable="false"
-            show-icon
-            class="source-alert"
-          />
-          <el-alert
             v-if="overseasDraftSnapshot"
             type="warning"
             :closable="false"
@@ -273,123 +266,114 @@
               放弃草稿
             </el-button>
           </el-alert>
-          <div v-if="overseasActiveSnapshot" class="summary-row overseas-snapshot-row">
-            <span>当前生效快照 <strong>#{{ overseasActiveSnapshot.id }}</strong></span>
-            <span>版本 <strong>第 {{ (overseasActiveSnapshot.revision || 0) + 1 }} 版</strong></span>
-            <span>快照日期 <strong>{{ overseasActiveSnapshot.snapshot_date || '—' }}</strong></span>
-            <span>发布人 <strong>{{ overseasActiveSnapshot.confirmed_by || '—' }}</strong></span>
-            <el-button
-              v-if="overseasRebuildAvailable"
-              size="small"
-              :loading="overseasRebuilding"
-              title="原件没变、但解析规则或已确认的名称映射更新了：重新解析出一版草稿，人工确认后再发布"
-              @click="rebuildOverseasDraft"
-            >
-              基于此快照重建草稿
-            </el-button>
-          </div>
-          <div class="overseas-mode-toolbar">
-            <el-radio-group v-model="overseasMode" aria-label="海外注册查询模式">
-              <el-radio-button value="query">单国查询</el-radio-button>
-              <el-radio-button value="compare">国家/地区对比</el-radio-button>
-            </el-radio-group>
-            <el-button @click="openNameMappings">名称映射</el-button>
-          </div>
           <OverseasRegistrationCompare
             v-if="overseasMode === 'compare'"
             :countries="overseasCountries"
             :initial-country="overseasCountryCode"
             :snapshot-id="overseasActiveSnapshot?.id"
             @open-workbook="openOverseasWorkbook"
-          />
+          >
+            <template #mode-actions>
+              <OverseasRegistrationModeActions v-model="overseasMode" @name-mappings="openNameMappings" />
+            </template>
+          </OverseasRegistrationCompare>
           <template v-else>
-          <div class="overseas-toolbar">
-            <el-select
-              v-model="overseasCountryCode"
-              clearable
-              filterable
-              placeholder="全部国家"
-              aria-label="海外注册国家"
-              @change="changeOverseasCountry"
-            >
-              <el-option
-                v-for="country in overseasCountries"
-                :key="country.country_code"
-                :label="`${formatCountryCode(country.country_code)}（${country.relation_count}）`"
-                :value="country.country_code"
-              />
-            </el-select>
-            <el-select
-              v-model="overseasModelKeys"
-              multiple
-              clearable
-              filterable
-              collapse-tags
-              collapse-tags-tooltip
-              aria-label="注册型号筛选"
-              placeholder="选择注册型号（可多选）"
-              @change="runOverseasQuery"
-            >
-              <el-option v-for="model in overseasModelOptions" :key="model.key" :label="model.name" :value="model.key" />
-            </el-select>
-            <el-input
-              v-model="overseasQuery"
-              clearable
-              placeholder="搜索型号或探头型号"
-              :prefix-icon="Search"
-              @keyup.enter="runOverseasQuery"
-              @clear="runOverseasQuery"
-            />
-            <el-button type="primary" :icon="Search" @click="runOverseasQuery">
-              查询
-            </el-button>
-          </div>
-          <div class="summary-row">
-            <span>查询结果 <strong>{{ overseasTotal }}</strong></span>
-            <span>数据范围 <strong>注册历史</strong></span>
-          </div>
-          <el-table :data="overseasRows" border stripe empty-text="当前筛选无海外注册记录">
-            <el-table-column prop="country_code" label="国家/地区" min-width="150">
-              <template #default="scope">{{ formatCountryCode(scope.row.country_code) }}</template>
-            </el-table-column>
-            <el-table-column prop="model_name" label="注册型号" min-width="150" />
-            <el-table-column prop="probe_model" label="注册探头型号" min-width="150" />
-            <el-table-column label="注册状态" width="120" align="center">
-              <template #default>
-                <el-tag type="success" effect="plain">已完成注册</el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="数据属性" min-width="150">
-              <template #default="scope">
-                <el-tag type="info" effect="plain">仅注册历史数据</el-tag>
-                <small v-if="scope.row.product_model_id || scope.row.probe_model_id" class="master-link-note">
-                  已找到当前基础数据候选
-                </small>
-              </template>
-            </el-table-column>
-            <el-table-column prop="snapshot_date" label="资料日期" width="120" />
-            <el-table-column label="原始材料" width="120" align="center">
-              <template #default="scope">
-                <el-button
-                  link
-                  type="primary"
-                  :title="scope.row.source_ref"
-                  @click="openOverseasWorkbook(scope.row)"
+            <div ref="overseasControls">
+              <div class="overseas-toolbar">
+                <OverseasRegistrationModeActions v-model="overseasMode" @name-mappings="openNameMappings" />
+                <el-select
+                  v-model="overseasCountryCode"
+                  clearable
+                  filterable
+                  placeholder="全部国家"
+                  aria-label="海外注册国家"
+                  @change="changeOverseasCountry"
                 >
-                  查看原表
+                  <el-option
+                    v-for="country in overseasCountries"
+                    :key="country.country_code"
+                    :label="`${formatCountryCode(country.country_code)}（${country.relation_count}）`"
+                    :value="country.country_code"
+                  />
+                </el-select>
+                <el-select
+                  v-model="overseasModelKeys"
+                  multiple
+                  clearable
+                  filterable
+                  collapse-tags
+                  collapse-tags-tooltip
+                  aria-label="注册型号筛选"
+                  placeholder="选择注册型号（可多选）"
+                  @change="runOverseasQuery"
+                >
+                  <el-option v-for="model in overseasModelOptions" :key="model.key" :label="model.name" :value="model.key" />
+                </el-select>
+                <el-input
+                  v-model="overseasQuery"
+                  clearable
+                  placeholder="搜索型号或探头型号"
+                  :prefix-icon="Search"
+                  @keyup.enter="runOverseasQuery"
+                  @clear="runOverseasQuery"
+                />
+                <el-button type="primary" :icon="Search" @click="runOverseasQuery">
+                  查询
                 </el-button>
-              </template>
-            </el-table-column>
-          </el-table>
-          <el-pagination
-            v-if="overseasTotal > overseasPageSize"
-            v-model:current-page="overseasPage"
-            :page-size="overseasPageSize"
-            :total="overseasTotal"
-            layout="prev, pager, next, total"
-            class="review-pagination"
-            @current-change="loadOverseasRelations"
-          />
+              </div>
+              <div class="summary-row">
+                <span>查询结果 <strong>{{ overseasTotal }}</strong></span>
+                <span>数据范围 <strong>注册历史</strong></span>
+              </div>
+            </div>
+            <div ref="overseasTableRegion">
+              <el-table ref="overseasTable" :data="overseasRows"
+                :height="overseasTotal > overseasPageSize ? overseasTableMaxHeight : undefined"
+                :max-height="overseasTableMaxHeight"
+                row-key="id" border stripe empty-text="当前筛选无海外注册记录">
+                <el-table-column prop="country_code" label="国家/地区" min-width="150">
+                  <template #default="scope">{{ formatCountryCode(scope.row.country_code) }}</template>
+                </el-table-column>
+                <el-table-column prop="model_name" label="注册型号" min-width="150" />
+                <el-table-column prop="probe_model" label="注册探头型号" min-width="150" />
+                <el-table-column label="注册状态" width="120" align="center">
+                  <template #default>
+                    <el-tag type="success" effect="plain">已完成注册</el-tag>
+                  </template>
+                </el-table-column>
+                <el-table-column label="数据属性" min-width="150">
+                  <template #default="scope">
+                    <el-tag type="info" effect="plain">仅注册历史数据</el-tag>
+                    <small v-if="scope.row.product_model_id || scope.row.probe_model_id" class="master-link-note">
+                      已找到当前基础数据候选
+                    </small>
+                  </template>
+                </el-table-column>
+                <el-table-column prop="snapshot_date" label="资料日期" width="120" />
+                <el-table-column label="原始材料" width="120" align="center">
+                  <template #default="scope">
+                    <el-button
+                      link
+                      type="primary"
+                      :title="scope.row.source_ref"
+                      @click="openOverseasWorkbook(scope.row)"
+                    >
+                      查看原表
+                    </el-button>
+                  </template>
+                </el-table-column>
+              </el-table>
+              <el-pagination
+                v-if="overseasTotal > overseasPageSize"
+                :current-page="overseasPage"
+                aria-label="海外注册查询分页"
+                :page-size="overseasPageSize"
+                :total="overseasTotal"
+                layout="prev, pager, next, total"
+                class="review-pagination"
+                @update:current-page="changeOverseasPage"
+              />
+            </div>
           </template>
         </section>
       </el-tab-pane>
@@ -774,6 +758,14 @@
         </el-table-column>
       </el-table>
       <template #footer>
+        <el-button
+          v-if="overseasRebuildAvailable"
+          :loading="overseasRebuilding"
+          title="按当前解析规则和已确认名称映射生成待发布草稿"
+          @click="rebuildOverseasDraft"
+        >
+          基于此快照重建草稿
+        </el-button>
         <el-button @click="nameMappingVisible = false">关闭</el-button>
       </template>
     </el-dialog>
@@ -1124,6 +1116,8 @@ import { computed, nextTick, onMounted, ref } from 'vue'
 import { formatCountryCode } from '../utils/countryNames.js'
 import { registrationModelOptions } from '../utils/overseasRegistrationModels.js'
 import OverseasRegistrationCompare from '../components/OverseasRegistrationCompare.vue'
+import OverseasRegistrationModeActions from '../components/OverseasRegistrationModeActions.vue'
+import { useRegistrationTableViewport } from '../utils/useRegistrationTableViewport'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Search, UploadFilled, View } from '@element-plus/icons-vue'
 import {
@@ -1203,6 +1197,13 @@ const overseasRows = ref([])
 const overseasTotal = ref(0)
 const overseasPage = ref(1)
 const overseasPageSize = 100
+const overseasControls = ref(null)
+const overseasTableRegion = ref(null)
+const overseasTable = ref(null)
+const overseasTableMaxHeight = useRegistrationTableViewport({
+  region: overseasTableRegion, controls: overseasControls, table: overseasTable,
+  page: overseasPage, rows: overseasRows
+})
 let overseasQuerySequence = 0
 const dataReviewLoading = ref(false)
 const dataReviewBatches = ref([])
@@ -1566,6 +1567,7 @@ const rebuildOverseasDraft = async () => {
       `已生成草稿快照 #${result.snapshot_id}（第 ${(result.revision || 0) + 1} 版 · ${result.relation_count} 条关系），确认后发布`
     )
     await loadOverseasSnapshots()
+    nameMappingVisible.value = false
   } catch (error) {
     ElMessage.error(error?.response?.data?.detail || '重建草稿失败')
   } finally {
@@ -1631,18 +1633,24 @@ const publishOverseasDraft = async () => {
 
 const loadOverseasRelations = async () => {
   const sequence = ++overseasQuerySequence
+  const page = overseasPage.value
   overseasLoading.value = true
   try {
     const result = await getOverseasRegistrationRelations({
       country_code: overseasCountryCode.value || undefined,
       model_key: overseasModelKeys.value,
       q: overseasAppliedQuery.value || undefined,
-      skip: (overseasPage.value - 1) * overseasPageSize,
+      skip: (page - 1) * overseasPageSize,
       limit: overseasPageSize
     })
     if (sequence !== overseasQuerySequence) return
-    overseasRows.value = result.items || []
     overseasTotal.value = result.total || 0
+    const lastPage = Math.max(1, Math.ceil(overseasTotal.value / overseasPageSize))
+    if (page > lastPage) {
+      overseasPage.value = lastPage
+      return loadOverseasRelations()
+    }
+    overseasRows.value = result.items || []
   } catch {
     if (sequence !== overseasQuerySequence) return
     overseasRows.value = []
@@ -1651,6 +1659,12 @@ const loadOverseasRelations = async () => {
   } finally {
     if (sequence === overseasQuerySequence) overseasLoading.value = false
   }
+}
+
+const changeOverseasPage = page => {
+  if (page === overseasPage.value) return
+  overseasPage.value = page
+  return loadOverseasRelations()
 }
 
 const runOverseasQuery = () => {
@@ -2206,12 +2220,9 @@ onMounted(async () => {
 .unlinked { color: #b45309; }
 .probe-table { width: 100%; }
 .overseas-panel { padding: 16px; border: 1px solid #e5e7eb; border-radius: 10px; background: #fff; }
-.overseas-mode-toolbar, .overseas-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.overseas-mode-toolbar { margin-bottom: 10px; }
-.overseas-toolbar .el-select { width: 205px; }
+.overseas-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.overseas-toolbar .el-select { width: 180px; }
 .overseas-toolbar .el-input { flex: 1 1 230px; width: auto; }
-.overseas-snapshot-row { margin-top: 10px; align-items: center; }
-.overseas-snapshot-row .el-button { margin-left: auto; }
 .overseas-publish-button { margin-top: 6px; }
 .overseas-discard-button { margin-top: 6px; margin-left: 8px; }
 .mapping-form { display: grid; grid-template-columns: 110px 1fr 1fr 150px auto; gap: 8px; margin-bottom: 12px; }

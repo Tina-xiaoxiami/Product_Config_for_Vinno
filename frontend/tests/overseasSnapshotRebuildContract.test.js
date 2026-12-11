@@ -10,7 +10,7 @@ test('published overseas snapshot can be rebuilt into a draft without losing the
   const view = read('../src/views/RegistrationManage.vue')
   const api = read('../src/api/data.js')
 
-  // 已发布快照冻结、原件没变时也能重开一版：入口挂在生效快照那一行
+  // 查询工具栏精简后，仍可从名称映射窗口重建已发布快照。
   assert.match(view, /基于此快照重建草稿/)
   assert.match(view, /const rebuildOverseasDraft = async/)
   assert.match(view, /rebuildOverseasRegistrationDraft\(active\.id\)/)

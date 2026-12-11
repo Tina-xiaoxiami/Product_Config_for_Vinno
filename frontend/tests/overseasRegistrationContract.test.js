@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import { effectScope, nextTick, ref } from 'vue'
 import { registrationComparisonKey, registrationModelOptions } from '../src/utils/overseasRegistrationModels.js'
+import { useRegistrationTableViewport } from '../src/utils/useRegistrationTableViewport.js'
 
 
 const read = relativePath => readFileSync(new URL(relativePath, import.meta.url), 'utf8')
@@ -14,11 +16,58 @@ test('registration management exposes a simple overseas history query', () => {
   assert.match(view, /label="海外注册查询"/)
   assert.match(view, /data-testid="overseas-registration-query"/)
   assert.match(view, /仅注册历史数据/)
-  assert.match(view, /不会进入当前配置管理列表/)
+  assert.doesNotMatch(view, /不会进入当前配置管理列表|overseas-snapshot-row/)
   assert.match(view, /getOverseasRegistrationCountries/)
   assert.match(view, /getOverseasRegistrationRelations/)
   assert.match(api, /api\.get\('\/registrations\/overseas\/countries'/)
   assert.match(api, /api\.get\('\/registrations\/overseas\/relations'/)
+})
+
+test('the overseas table fits above its pager and returns to the first row when the page or result changes', async t => {
+  let top = 180
+  let measureOnResize
+  const resets = []
+  globalThis.window = {
+    innerHeight: 780,
+    addEventListener() {},
+    removeEventListener() {}
+  }
+  globalThis.ResizeObserver = class {
+    constructor(callback) { measureOnResize = callback }
+    observe() {}
+    disconnect() {}
+  }
+  const tableScope = effectScope()
+  t.after(() => {
+    tableScope.stop()
+    delete globalThis.window
+    delete globalThis.ResizeObserver
+  })
+  const page = ref(1)
+  const rows = ref([{ id: 1 }])
+  const maxHeight = tableScope.run(() => useRegistrationTableViewport({
+    region: ref({
+      closest: selector => selector === '.workspace-content' ? { getBoundingClientRect: () => ({ top: 15, bottom: 760 }) } : null,
+      getClientRects: () => [{}],
+      getBoundingClientRect: () => ({ top })
+    }),
+    controls: ref({}),
+    table: ref({ setScrollTop: position => resets.push(position) }),
+    page,
+    rows
+  }))
+
+  await nextTick()
+  assert.equal(maxHeight.value, 516)
+  top = 220
+  measureOnResize()
+  assert.equal(maxHeight.value, 476)
+  page.value = 2
+  await nextTick()
+  assert.deepEqual(resets, [0])
+  rows.value = [{ id: 51 }]
+  await nextTick()
+  assert.deepEqual(resets, [0, 0])
 })
 
 test('registration management exposes a generic source-row review center', () => {
