@@ -1504,6 +1504,37 @@ async def test_multi_series_export_archives_shared_single_series_workbooks(db):
 
 
 @pytest.mark.asyncio
+async def test_multi_series_current_view_is_one_workbook_with_side_by_side_models(db):
+    await _seed_config(db)
+    db.add_all([
+        ProductSeries(id=2, name="Oversea"),
+        ProductModel(id=2, series_id=2, name="M", sort_order=0),
+        ProductModel(id=3, series_id=2, name="Other", sort_order=1),
+    ])
+    await db.flush()
+    db.add_all([
+        ConfigValue(item_id=1, model_id=2, selection_config="OVERSEA", current_config="HIDDEN"),
+        ConfigValue(item_id=1, model_id=3, selection_config="OTHER"),
+        ConfigItem(id=2, category="Optional Features", row_index=6, ipn="200", rd_name="Filtered out"),
+    ])
+    await db.commit()
+    response = await export_excel(ExportRequest(
+        series_id=2, series_ids=[2, 1], model_ids="3,1,2", item_ids="1",
+        visible_fields="selection_config", visible_item_fields=["ipn"],
+    ), db)
+    assert response.media_type == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    assert response.headers["content-disposition"].endswith(".xlsx")
+    workbook = openpyxl.load_workbook(io.BytesIO(await _response_bytes(response)))
+    assert workbook.sheetnames == ["配置数据", "__VINNO_CONFIG_META__"]
+    rows = list(workbook.active.values)
+    assert rows[0] == ("IPN号", "Oversea", "Oversea", "China")
+    assert rows[1][1:3] == ("Other", "M")
+    assert rows[2] == (None, "选型类别", "选型类别", "选型类别")
+    assert rows[-1] == ("100", "OTHER", "OVERSEA", "SELECT")
+    assert len(rows) == 5
+
+
+@pytest.mark.asyncio
 async def test_export_explicit_series_subset_does_not_fall_back_to_legacy_series(db):
     await _seed_config(db)
     response = await export_excel(ExportRequest(series_id=999, series_ids=[1, 1], model_ids="1"), db)

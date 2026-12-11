@@ -37,7 +37,7 @@ function exporter({ waitForDraftSaves = async () => {}, response } = {}) {
     },
     exportExcel: async (seriesId, params) => {
       calls.push({ seriesId, params })
-      return new Blob([], { type: params.series_ids.length > 1 ? 'application/zip' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
+      return new Blob([], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
     },
     Blob,
     window: { URL: { createObjectURL: () => 'blob:test', revokeObjectURL() {} } },
@@ -114,7 +114,7 @@ test('filtered export sends all matching rows, selected model groups and visible
       new_items: JSON.stringify({ '7_30': true })
     }
   }])
-  assert.deepEqual(app.downloads, ['Export_SpecExcel_当前筛选结果.zip'])
+  assert.deepEqual(app.downloads, ['Export_SpecExcel_当前筛选结果.xlsx'])
 })
 
 test('an empty filtered view never falls back to a full export', async () => {

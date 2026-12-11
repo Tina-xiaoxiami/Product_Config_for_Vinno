@@ -3615,7 +3615,7 @@ const exportFilteredExcel = async (seriesIds, modelIds, itemIds, fields, itemFie
     deleted_items: JSON.stringify(deletedItems),
     new_items: JSON.stringify(newItems)
   })
-  return { blob, filename: `Export_SpecExcel_当前筛选结果.${seriesIds.length > 1 ? 'zip' : 'xlsx'}` }
+  return { blob, filename: 'Export_SpecExcel_当前筛选结果.xlsx' }
 }
 
 // 批量修改

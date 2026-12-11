@@ -1411,14 +1411,12 @@ async def export_excel(
     body: ExportRequest,
     db: AsyncSession = Depends(get_db)
 ):
-    """Export one workbook, or an archive using the same per-series rules."""
-    if body.series_ids is None:
-        return await _export_series_excel(body, db)
-    series_ids = list(dict.fromkeys(body.series_ids))
+    """Export the current matrix, or per-series workbooks for patch imports."""
+    series_ids = [body.series_id] if body.series_ids is None else list(dict.fromkeys(body.series_ids))
     if not series_ids:
         raise HTTPException(status_code=400, detail="请至少选择一个导出系列")
-    if len(series_ids) == 1:
-        return await _export_series_excel(body.model_copy(update={"series_id": series_ids[0]}), db)
+    if body.visible_item_fields is not None or len(series_ids) == 1:
+        return await _export_config_workbook(body, db, series_ids)
     series = {
         row.id: row for row in (await db.execute(
             select(ProductSeries).where(ProductSeries.id.in_(series_ids))
@@ -1429,7 +1427,7 @@ async def export_excel(
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w") as archive:
         for series_id in series_ids:
-            response = await _export_series_excel(body.model_copy(update={"series_id": series_id}), db)
+            response = await _export_config_workbook(body, db, [series_id])
             chunks = [chunk async for chunk in response.body_iterator]
             name = "".join(
                 "_" if char in '/\\<>:"|?*' or ord(char) < 32 else char
@@ -1444,9 +1442,8 @@ async def export_excel(
     )
 
 
-async def _export_series_excel(body: ExportRequest, db: AsyncSession):
-    """Generate a workbook with the existing row, field and identity rules."""
-    series_id = body.series_id
+async def _export_config_workbook(body: ExportRequest, db: AsyncSession, series_ids: list[int]):
+    """Render all selected columns against one set of configuration rows."""
     include_main_unit = body.include_main_unit
     item_ids = body.item_ids
     categories = body.categories
@@ -1510,16 +1507,13 @@ async def _export_series_excel(body: ExportRequest, db: AsyncSession):
         except (json.JSONDecodeError, TypeError):
             pass
     # 获取产品系列
-    series_result = await db.execute(
-        select(ProductSeries).where(ProductSeries.id == series_id)
-    )
-    series = series_result.scalar_one_or_none()
-
-    if not series:
+    series_result = await db.execute(select(ProductSeries).where(ProductSeries.id.in_(series_ids)))
+    series_names = {row.id: row.name for row in series_result.scalars()}
+    if len(series_names) != len(series_ids):
         raise HTTPException(status_code=404, detail="产品系列不存在")
 
     # 获取型号（支持按 model_ids 筛选）
-    models_query = select(ProductModel).where(active_model_filter()).where(ProductModel.series_id == series_id)
+    models_query = select(ProductModel).where(active_model_filter(), ProductModel.series_id.in_(series_ids))
     if requested_models:
         models_query = models_query.where(ProductModel.id.in_(requested_models))
     models_query = models_query.order_by(ProductModel.sort_order)
@@ -1529,8 +1523,11 @@ async def _export_series_excel(body: ExportRequest, db: AsyncSession):
     if not models:
         raise HTTPException(status_code=400, detail="该系列下没有产品型号")
     if current_view:
+        if {model.id for model in models} != set(requested_models):
+            raise HTTPException(status_code=400, detail="当前视图的机型已变化，请刷新后重新导出")
+        series_order = {series_id: position for position, series_id in enumerate(series_ids)}
         model_order = {model_id: position for position, model_id in enumerate(requested_models)}
-        models = sorted(models, key=lambda model: model_order[model.id])
+        models = sorted(models, key=lambda model: (series_order[model.series_id], model_order[model.id]))
 
     identity_metadata = await model_identity_metadata(db, [m.id for m in models])
 
@@ -1610,7 +1607,7 @@ async def _export_series_excel(body: ExportRequest, db: AsyncSession):
 
     col = first_model_column
     for model in models:
-        ws.cell(row=1, column=col, value=series.name)
+        ws.cell(row=1, column=col, value=series_names[model.series_id])
         ws.merge_cells(start_row=1, start_column=col, end_row=1, end_column=col + field_count - 1)
         col += field_count
 
@@ -1732,7 +1729,7 @@ async def _export_series_excel(body: ExportRequest, db: AsyncSession):
     else:
         write_patch_metadata(
             wb,
-            series_id=series.id,
+            series_id=series_ids[0],
             item_ids=[item.id for item in items],
             model_ids=[model.id for model in models],
             fields=field_list,
@@ -1750,7 +1747,8 @@ async def _export_series_excel(body: ExportRequest, db: AsyncSession):
     wb.save(output)
     output.seek(0)
 
-    filename = f"{_CONFIG_EXCEL_PREFIX}{series.name}_{datetime.now():%Y%m%d%H%M%S}.xlsx"
+    suffix = "当前筛选结果" if current_view else f"{series_names[series_ids[0]]}_{datetime.now():%Y%m%d%H%M%S}"
+    filename = f"{_CONFIG_EXCEL_PREFIX}{suffix}.xlsx"
 
     return StreamingResponse(
         output,
