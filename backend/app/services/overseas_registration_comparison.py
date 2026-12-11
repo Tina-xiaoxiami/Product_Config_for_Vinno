@@ -11,6 +11,7 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.controlled_material_import import CONTROLLED_MATERIALS_ROOT
+from app.services.overseas_registration_tracking import ACTIVE_OVERSEAS_SCOPE, new_address_scope_json
 from app.services.registration_rules import normalize_business_name
 
 
@@ -66,6 +67,7 @@ class RegistrationModelOption(BaseModel):
     model_name: str
     model_key: str
     comparison_key: str
+    tracking_scope_status: str | None = None
 
 
 class ComparisonEvidence(BaseModel):
@@ -74,12 +76,14 @@ class ComparisonEvidence(BaseModel):
     snapshot_id: int | None = None
     source_refs: list[str] = Field(default_factory=list)
     ce_page: int | None = None
+    registration_status: str | None = None
+    tracking_scope_status: str | None = None
 
 
 class ComparisonRow(BaseModel):
     model_name: str
     probe_model: str
-    status: Literal["both", "left_only", "right_only", "unpaired"]
+    status: Literal["both", "left_only", "right_only", "unpaired", "scope_only"]
     left: ComparisonEvidence | None = None
     right: ComparisonEvidence | None = None
 
@@ -91,20 +95,17 @@ class OverseasRegistrationComparison(BaseModel):
     rows: list[ComparisonRow]
 
 
-_ACTIVE_RELATIONS = """
-    FROM overseas_registration_relations relation
-    JOIN overseas_registration_snapshots snapshot
-      ON snapshot.id = relation.snapshot_id AND snapshot.status = 'active'
-"""
-
-
 async def list_overseas_model_options(session: AsyncSession, *, include_ce: bool) -> list[RegistrationModelOption]:
-    result = await session.execute(text(f"""
-        SELECT relation.country_code, relation.normalized_model AS model_key, MIN(relation.model_name) AS model_name
-        {_ACTIVE_RELATIONS}
-        GROUP BY relation.country_code, relation.normalized_model
-        ORDER BY relation.normalized_model, relation.country_code
-    """))
+    result = await session.execute(
+        text(ACTIVE_OVERSEAS_SCOPE + """
+            SELECT country_code, normalized_model AS model_key, MIN(model_name) AS model_name,
+                   MIN(tracking_scope_status) AS tracking_scope_status
+            FROM active_scope
+            GROUP BY country_code, normalized_model
+            ORDER BY normalized_model, country_code
+        """),
+        {"new_address_rows": await new_address_scope_json(session)},
+    )
     options = [
         RegistrationModelOption(**row, comparison_key=comparison_model_key(row["model_name"]))
         for row in result.mappings()
@@ -126,32 +127,39 @@ async def compare_overseas_registrations(
 ) -> OverseasRegistrationComparison:
     reference = await asyncio.to_thread(load_ce_reference) if "CE" in (left, right) else None
     result = await session.execute(
-        text(f"""
-            SELECT relation.country_code, relation.model_name, relation.probe_model, relation.normalized_probe,
-                   relation.source_ref, snapshot.source_document_id, snapshot.id AS snapshot_id
-            {_ACTIVE_RELATIONS}
-            WHERE relation.country_code IN :countries AND relation.country_code != 'CE'
-            ORDER BY relation.id
+        text(ACTIVE_OVERSEAS_SCOPE + """
+            SELECT country_code, model_name, probe_model, normalized_probe, registration_status,
+                   tracking_scope_status, source_ref, source_document_id, snapshot_id
+            FROM active_scope
+            WHERE country_code IN :countries AND country_code != 'CE'
+            ORDER BY id
         """).bindparams(bindparam("countries", expanding=True)),
-        {"countries": [left, right]},
+        {"countries": [left, right], "new_address_rows": await new_address_scope_json(session, (left, right))},
     )
     pairs = {left: {}, right: {}}
     models = {left: set(), right: set()}
+    available = set()
     probe_names = {}
     for row in result.mappings():
         country, model_name = row["country_code"], row["model_name"]
+        available.add(country)
         model_key = comparison_model_key(model_name)
-        models[country].add(model_key)
-        pair = (model_key, row["normalized_probe"])
+        tracking_scope = row["tracking_scope_status"]
+        if not tracking_scope:
+            models[country].add(model_key)
+        pair = (model_key, row["normalized_probe"], tracking_scope or "")
         probe_names.setdefault(pair, row["probe_model"])
         evidence = pairs[country].setdefault(pair, ComparisonEvidence(
             model_name=model_name, source_document_id=row["source_document_id"], snapshot_id=row["snapshot_id"],
+            registration_status=row["registration_status"], tracking_scope_status=tracking_scope,
         ))
-        if row["source_ref"] and row["source_ref"] not in evidence.source_refs:
-            evidence.source_refs.append(row["source_ref"])
+        for source_ref in (row["source_ref"] or "").split("|"):
+            if source_ref and source_ref not in evidence.source_refs:
+                evidence.source_refs.append(source_ref)
 
     selected = set(model_keys)
     if reference:
+        available.add("CE")
         # Start from the selected country's recorded models when the user hasn't chosen any.
         other = right if left == "CE" else left
         for group in reference[0].groups:
@@ -163,7 +171,7 @@ async def compare_overseas_registrations(
                 refs = [f"机型第 {page} 页", f"探头第 {'、'.join(map(str, group.probe_pages))} 页"]
                 evidence = ComparisonEvidence(model_name=name, source_refs=refs, ce_page=group.probe_pages[0])
                 for probe in group.probes:
-                    pair = (key, normalize_business_name(probe).casefold())
+                    pair = (key, normalize_business_name(probe).casefold(), "")
                     pairs["CE"][pair] = evidence
                     probe_names.setdefault(pair, probe)
 
@@ -171,7 +179,7 @@ async def compare_overseas_registrations(
     search = normalize_business_name(query).casefold()
     rows = []
     for pair in sorted(left_pairs.keys() | right_pairs.keys()):
-        model_key, _ = pair
+        model_key, _, tracking_scope = pair
         if selected and model_key not in selected:
             continue
         a, b = left_pairs.get(pair), right_pairs.get(pair)
@@ -179,7 +187,9 @@ async def compare_overseas_registrations(
         probe = probe_names[pair]
         if search and not any(search in name.casefold() for name in (model_name, probe, model_key)):
             continue
-        if model_key not in models[left] or model_key not in models[right]:
+        if tracking_scope:
+            status = "scope_only"
+        elif model_key not in models[left] or model_key not in models[right]:
             status = "unpaired"
         elif a and b:
             status = "both"
@@ -187,6 +197,6 @@ async def compare_overseas_registrations(
             status = "left_only" if a else "right_only"
         rows.append(ComparisonRow(model_name=model_name, probe_model=probe, left=a, right=b, status=status))
     return OverseasRegistrationComparison(
-        left_available=bool(models[left]), right_available=bool(models[right]),
+        left_available=left in available, right_available=right in available,
         ce_title=reference[0].title if reference else None, rows=rows,
     )

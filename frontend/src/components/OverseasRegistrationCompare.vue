@@ -46,6 +46,8 @@
           title="另一边的资料没有匹配到同名型号。数字是涉及的型号与探头记录数。">
           未找到同名型号 {{ counts.unpaired }}
         </el-tag>
+        <el-tag v-if="counts.scope_only" type="info" effect="plain"
+          title="原表仅列型号，或型号与探头的对应范围待核对。">仅有范围记录 {{ counts.scope_only }}</el-tag>
         <el-checkbox v-model="onlyDifferences" @change="selectedStatus = ''">仅差异项</el-checkbox>
         <small>按同名型号和探头对齐。未列出表示在本次资料中未找到记录。</small>
       </div>
@@ -55,12 +57,16 @@
         :height="visibleRows.length > pageSize ? tableMaxHeight : undefined" :max-height="tableMaxHeight"
         :row-class-name="rowClass" :empty-text="emptyText">
         <el-table-column prop="model_name" label="注册型号" min-width="150" fixed="left" show-overflow-tooltip />
-        <el-table-column prop="probe_model" label="探头型号" min-width="124" show-overflow-tooltip />
+        <el-table-column prop="probe_model" label="探头型号" min-width="124" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.probe_model || '—' }}</template>
+        </el-table-column>
         <el-table-column v-for="side in comparisonSides" :key="side.key" :label="countryName(side.code)" min-width="170">
           <template #default="{ row }">
             <span v-if="!row[side.key]" class="missing-evidence">未列出</span>
             <template v-else>
               <span>{{ row[side.key].model_name }}</span>
+              <el-tag v-if="row[side.key].registration_status === 'in_progress'" class="tracking-status"
+                type="warning" size="small" effect="plain">注册中</el-tag>
               <el-link v-if="row[side.key].ce_page" type="primary" class="evidence-link"
                 :href="getOverseasCeReferenceUrl(row[side.key].ce_page)"
                 :title="row[side.key].source_refs.join(' · ')" target="_blank" rel="noopener">
@@ -75,7 +81,7 @@
           <template #default="{ row }">
             <el-tag :type="statusLabels[row.status].type" size="small" effect="light"
               :title="row.status === 'unpaired' ? `${countryName(row.left ? right : left)}的资料中未匹配到同名型号` : undefined">
-              {{ statusLabels[row.status].label }}
+              {{ row.status === 'scope_only' ? scopeOnlyLabel(row) : statusLabels[row.status].label }}
             </el-tag>
           </template>
         </el-table-column>
@@ -95,7 +101,7 @@ import {
   getOverseasRegistrationModels,
   getOverseasRegistrationSeries
 } from '../api/data'
-import { formatCountryCode } from '../utils/countryNames'
+import { formatOverseasRegistrationCountry, isOverseasNewAddress } from '../utils/countryNames'
 import { registrationComparisonKey, registrationModelOptions } from '../utils/overseasRegistrationModels'
 import { useRegistrationTableViewport } from '../utils/useRegistrationTableViewport'
 
@@ -126,16 +132,26 @@ const controls = ref(null)
 const tableRegion = ref(null)
 const table = ref(null)
 
-const countryName = code => code === 'CE' ? 'CE（欧盟）' : formatCountryCode(code)
+const countryName = formatOverseasRegistrationCountry
 const countryOptions = computed(() => props.countries.filter(country => country.country_code !== 'CE'))
 const comparisonSides = computed(() => [{ key: 'left', code: left.value }, { key: 'right', code: right.value }])
 const pairModels = computed(() => registrationModelOptions(options.value, [left.value, right.value], 'comparison_key'))
 const seriesOptions = computed(() => {
   const available = new Set(pairModels.value.map(model => model.key))
-  return seriesDefinitions.value.map(definition => ({
+  const trackingScopes = [left.value, right.value].filter(isOverseasNewAddress)
+  const trackingModels = options.value.filter(option => trackingScopes.includes(option.country_code))
+  const keysForSeries = trackingScopes.length ? new Set(trackingModels.map(option => option.comparison_key)) : available
+  const definitions = seriesDefinitions.value.map(definition => ({
     source_name: definition.source_name,
     keys: new Set(definition.target_models.map(registrationComparisonKey).filter(key => available.has(key)))
-  })).filter(definition => definition.keys.size)
+  })).filter(definition => [...definition.keys].some(key => keysForSeries.has(key)))
+  const byName = new Map(definitions.map(definition => [definition.source_name, definition]))
+  for (const option of trackingModels) {
+    if (option.tracking_scope_status !== 'needs_review' || !/series|系列/i.test(option.model_name)) continue
+    if (!byName.has(option.model_name)) byName.set(option.model_name, { source_name: option.model_name, keys: new Set() })
+    byName.get(option.model_name).keys.add(option.comparison_key)
+  }
+  return [...byName.values()]
 })
 const seriesKeys = computed(() => seriesOptions.value.find(option => option.source_name === series.value)?.keys)
 const modelOptions = computed(() => seriesKeys.value ? pairModels.value.filter(model => seriesKeys.value.has(model.key)) : pairModels.value)
@@ -144,15 +160,19 @@ const statusLabels = {
   both: { type: 'success', label: '两边均列出' },
   left_only: { type: 'primary', label: '仅基准列出' },
   right_only: { type: 'warning', label: '仅对比方列出' },
-  unpaired: { type: 'info', label: '未找到同名型号' }
+  unpaired: { type: 'info', label: '未找到同名型号' },
+  scope_only: { type: 'info', label: '仅有范围记录' }
 }
+const scopeOnlyLabel = row => [row.left, row.right].some(item => item?.tracking_scope_status === 'needs_review')
+  ? '范围待核对'
+  : '仅列型号'
 const filterStatuses = ['left_only', 'right_only', 'both']
 const toggleStatusFilter = status => {
   selectedStatus.value = selectedStatus.value === status ? '' : status
   if (selectedStatus.value === 'both') onlyDifferences.value = false
 }
 const counts = computed(() => {
-  const totals = { both: 0, left_only: 0, right_only: 0, unpaired: 0 }
+  const totals = { both: 0, left_only: 0, right_only: 0, unpaired: 0, scope_only: 0 }
   for (const row of result.value?.rows || []) totals[row.status]++
   return totals
 })
@@ -169,7 +189,9 @@ const emptyText = computed(() => {
   if (selectedStatus.value) return `当前范围没有「${statusLabels[selectedStatus.value].label}」的记录`
   return onlyDifferences.value && counts.value.both ? '当前范围未发现差异' : '当前范围无探头记录'
 })
-const rowKey = row => JSON.stringify([row.model_name, row.probe_model])
+const rowKey = row => JSON.stringify([
+  row.model_name, row.probe_model, row.left?.tracking_scope_status || row.right?.tracking_scope_status
+])
 const rowClass = ({ row }) => `registration-difference-${row.status}`
 
 watch(series, () => { modelKeys.value = [] })
@@ -225,6 +247,7 @@ watch([left, right, () => JSON.stringify(scopedModelKeys.value), appliedQuery, (
 .compare-note { margin-bottom: 10px; }
 .compare-pagination { justify-content: flex-end; margin-top: 10px; }
 .evidence-link { margin-left: 8px; }
+.tracking-status { margin-left: 6px; }
 :deep(.registration-difference-left_only) { --el-table-tr-bg-color: var(--el-color-primary-light-9); }
 :deep(.registration-difference-right_only) { --el-table-tr-bg-color: var(--el-color-warning-light-9); }
 </style>

@@ -101,6 +101,7 @@ from app.services.overseas_registration_comparison import (
     list_overseas_model_options,
     load_ce_reference,
 )
+from app.services.overseas_registration_tracking import OVERSEAS_SCOPE_PATTERN
 from app.services.overseas_registration_preview import (
     build_overseas_registration_preview,
     match_overseas_registration_master_data,
@@ -140,7 +141,7 @@ async def overseas_registration_countries(db: AsyncSession = Depends(get_db)):
 
 @router.get("/overseas/relations", response_model=OverseasRegistrationRelationList)
 async def overseas_registration_relations(
-    country_code: str | None = Query(None, pattern="^[A-Z]{2}$"),
+    country_code: str | None = Query(None, pattern=OVERSEAS_SCOPE_PATTERN),
     q: str | None = Query(None, max_length=200),
     skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=500),
@@ -172,8 +173,8 @@ async def overseas_registration_model_options(
 
 @router.get("/overseas/comparison", response_model=OverseasRegistrationComparison)
 async def overseas_registration_comparison(
-    left: str = Query(pattern="^[A-Z]{2}$"),
-    right: str = Query(pattern="^[A-Z]{2}$"),
+    left: str = Query(pattern=OVERSEAS_SCOPE_PATTERN),
+    right: str = Query(pattern=OVERSEAS_SCOPE_PATTERN),
     model_key: list[str] = Query(default=[], max_length=600),
     q: str | None = Query(None, max_length=200),
     db: AsyncSession = Depends(get_db),

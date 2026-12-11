@@ -312,6 +312,7 @@ class OverseasRegistrationRelationItem(BaseModel):
     snapshot_date: str | None = None
     source_document_id: int
     data_scope: str
+    tracking_scope_status: str | None = None
     visible_in_current_config: bool
 
 

@@ -16,6 +16,7 @@ from app.services.overseas_registration_preview import (
     OverseasRegistrationPreview,
 )
 from app.services.registration_rules import normalize_business_name
+from app.services.overseas_registration_tracking import ACTIVE_OVERSEAS_SCOPE, new_address_scope_json
 from app.services.data_review import (
     migrate_data_review_schema,
     stage_overseas_preview_review_items,
@@ -746,16 +747,13 @@ async def list_overseas_registration_countries(
     session: AsyncSession,
 ) -> list[dict[str, int | str]]:
     result = await session.execute(
-        text(
-            """
-            SELECT relation.country_code, COUNT(*) AS relation_count
-            FROM overseas_registration_relations relation
-            JOIN overseas_registration_snapshots snapshot
-              ON snapshot.id = relation.snapshot_id AND snapshot.status = 'active'
-            GROUP BY relation.country_code
-            ORDER BY relation.country_code
-            """
-        )
+        text(ACTIVE_OVERSEAS_SCOPE + """
+            SELECT country_code, COUNT(*) AS relation_count
+            FROM active_scope
+            GROUP BY country_code
+            ORDER BY country_code
+        """),
+        {"new_address_rows": await new_address_scope_json(session)},
     )
     return [dict(row._mapping) for row in result]
 
@@ -776,10 +774,10 @@ async def list_overseas_registration_relations(
         "skip": skip,
         "limit": limit,
         "model_keys": model_keys or [],
+        "new_address_rows": await new_address_scope_json(session, (country_code,) if country_code else None),
     }
     filters = """
-        snapshot.status = 'active'
-        AND (:country_code IS NULL OR relation.country_code = :country_code)
+        (:country_code IS NULL OR relation.country_code = :country_code)
         AND (
             :search_pattern IS NULL
             OR relation.model_name LIKE :search_pattern
@@ -790,15 +788,14 @@ async def list_overseas_registration_relations(
         filters += " AND relation.normalized_model IN :model_keys"
 
     def scoped_query(sql: str):
-        statement = text(sql)
+        statement = text(ACTIVE_OVERSEAS_SCOPE + sql)
         return statement.bindparams(bindparam("model_keys", expanding=True)) if model_keys else statement
 
     total_result = await session.execute(
         scoped_query(
             f"""
             SELECT COUNT(*)
-            FROM overseas_registration_relations relation
-            JOIN overseas_registration_snapshots snapshot ON snapshot.id = relation.snapshot_id
+            FROM active_scope relation
             WHERE {filters}
             """
         ),
@@ -812,12 +809,10 @@ async def list_overseas_registration_relations(
                    relation.address_version, relation.source_ref,
                    relation.model_match_status, relation.product_model_id,
                    relation.probe_match_status, relation.probe_model_id,
-                   snapshot.id AS snapshot_id, snapshot.snapshot_date,
-                   snapshot.source_document_id,
-                   'registration_history' AS data_scope,
+                   relation.snapshot_id, relation.snapshot_date, relation.source_document_id,
+                   relation.data_scope, relation.tracking_scope_status,
                    0 AS visible_in_current_config
-            FROM overseas_registration_relations relation
-            JOIN overseas_registration_snapshots snapshot ON snapshot.id = relation.snapshot_id
+            FROM active_scope relation
             WHERE {filters}
             ORDER BY relation.country_code, relation.model_name, relation.probe_model, relation.id
             LIMIT :limit OFFSET :skip

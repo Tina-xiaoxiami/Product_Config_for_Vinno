@@ -292,7 +292,7 @@
                   <el-option
                     v-for="country in overseasCountries"
                     :key="country.country_code"
-                    :label="`${formatCountryCode(country.country_code)}（${country.relation_count}）`"
+                    :label="`${formatOverseasRegistrationCountry(country.country_code)}（${country.relation_count}）`"
                     :value="country.country_code"
                   />
                 </el-select>
@@ -323,7 +323,7 @@
               </div>
               <div class="summary-row">
                 <span>查询结果 <strong>{{ overseasTotal }}</strong></span>
-                <span>数据范围 <strong>注册历史</strong></span>
+                <span>数据范围 <strong>{{ isOverseasNewAddress(overseasCountryCode) ? '新地址跟踪' : overseasCountryCode ? '注册历史' : '注册历史与在办跟踪' }}</strong></span>
               </div>
             </div>
             <div ref="overseasTableRegion">
@@ -332,18 +332,24 @@
                 :max-height="overseasTableMaxHeight"
                 row-key="id" border stripe empty-text="当前筛选无海外注册记录">
                 <el-table-column prop="country_code" label="国家/地区" min-width="150">
-                  <template #default="scope">{{ formatCountryCode(scope.row.country_code) }}</template>
+                  <template #default="scope">{{ formatOverseasRegistrationCountry(scope.row.country_code) }}</template>
                 </el-table-column>
-                <el-table-column prop="model_name" label="注册型号" min-width="150" />
-                <el-table-column prop="probe_model" label="注册探头型号" min-width="150" />
+                <el-table-column prop="model_name" label="注册型号" min-width="150" show-overflow-tooltip />
+                <el-table-column prop="probe_model" label="注册探头型号" min-width="150" show-overflow-tooltip>
+                  <template #default="{ row }">{{ row.probe_model || '—' }}</template>
+                </el-table-column>
                 <el-table-column label="注册状态" width="120" align="center">
-                  <template #default>
-                    <el-tag type="success" effect="plain">已完成注册</el-tag>
+                  <template #default="{ row }">
+                    <el-tag v-if="row.registration_status === 'in_progress'" type="warning" effect="plain">注册中</el-tag>
+                    <el-tag v-else type="success" effect="plain">已完成注册</el-tag>
                   </template>
                 </el-table-column>
                 <el-table-column label="数据属性" min-width="150">
                   <template #default="scope">
-                    <el-tag type="info" effect="plain">仅注册历史数据</el-tag>
+                    <el-tag v-if="scope.row.data_scope === 'registration_tracking'" type="info" effect="plain">
+                      {{ scope.row.tracking_scope_status === 'needs_review' ? '范围待核对' : scope.row.tracking_scope_status === 'model_only' ? '仅列型号' : '新地址跟踪' }}
+                    </el-tag>
+                    <el-tag v-else type="info" effect="plain">仅注册历史数据</el-tag>
                     <small v-if="scope.row.product_model_id || scope.row.probe_model_id" class="master-link-note">
                       已找到当前基础数据候选
                     </small>
@@ -1113,7 +1119,7 @@
 
 <script setup>
 import { computed, nextTick, onMounted, ref } from 'vue'
-import { formatCountryCode } from '../utils/countryNames.js'
+import { formatOverseasRegistrationCountry, isOverseasNewAddress } from '../utils/countryNames.js'
 import { registrationModelOptions } from '../utils/overseasRegistrationModels.js'
 import OverseasRegistrationCompare from '../components/OverseasRegistrationCompare.vue'
 import OverseasRegistrationModeActions from '../components/OverseasRegistrationModeActions.vue'

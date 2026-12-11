@@ -31,7 +31,9 @@ from app.services.overseas_registration_preview import (
     OverseasMasterDataMatchPreview,
     OverseasRegistrationPreview,
     OverseasRegistrationRelation,
+    build_overseas_registration_preview,
 )
+from app.services.overseas_series_mappings import save_overseas_series_mapping
 
 
 def _create_database(path: Path, controlled_file: Path) -> None:
@@ -126,6 +128,83 @@ def _matches():
         ),
         summary={},
     )
+
+
+@pytest.mark.asyncio
+async def test_new_address_scope_is_queryable_alongside_and_separately_from_completed_history(tmp_path):
+    file = tmp_path / "overseas-fixture.xlsx"
+    workbook = openpyxl.Workbook()
+    workbook.active.title = "已完成注册"
+    workbook.active.append(["国家", "机型", "探头"])
+    workbook.active.append(["泰国", "VINNO 10", "S2-9C"])
+    waiting = workbook.create_sheet("进行中-暂未收到销售反馈")
+    waiting.append(["国家", "机型", "探头"])
+    waiting.append(["泰国", "VINNO 10", "D3-6C"])
+    new_address = workbook.create_sheet("新地址注册")
+    for row in [
+        ["国家", "机型", "探头"],
+        ["泰国", "V10 series", "F2-5C"],
+        ["泰国", "X99 Series", "G2-5C"],
+        ["泰国", "P5", "/"],
+        ["泰国", "A1", "不需要注册"],
+        ["泰国", "X1", "G1-4P"],
+    ]:
+        new_address.append(row)
+    workbook.save(file)
+    database_path = tmp_path / "registrations.db"
+    _create_database(database_path, file)
+    save_overseas_series_mapping(database_path, source_name="V10 series", target_models=["VINNO 10"], confirmed_by="reviewer")
+    staged = stage_overseas_registration_snapshot(
+        database_path,
+        preview=build_overseas_registration_preview(file, series_mappings={"v10series": ("VINNO 10",)}),
+        matches=_matches(),
+        source_document_id=1,
+    )
+    with sqlite3.connect(database_path) as connection:
+        connection.execute(
+            "UPDATE data_review_items SET review_status='excluded', updated_by='reviewer' WHERE source_ref='新地址注册!A6:C6'"
+        )
+    assert staged["relation_count"] == 1
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{database_path}")
+    session_factory = async_sessionmaker(engine, expire_on_commit=False)
+    app = FastAPI()
+    app.include_router(registration.router)
+
+    async def database():
+        async with session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = database
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            assert (await client.get("/overseas/countries")).json()["total"] == 0
+            publish_overseas_registration_snapshot(database_path, snapshot_id=staged["snapshot_id"], confirmed_by="owner")
+            countries = (await client.get("/overseas/countries")).json()["items"]
+            assert {item["country_code"]: item["relation_count"] for item in countries} == {"TH": 1, "TH-NEW": 3}
+            result = (await client.get("/overseas/relations", params={"country_code": "TH-NEW", "model_key": "vinno 10"})).json()
+            assert result["total"] == 1
+            item = result["items"][0]
+            assert (item["registration_status"], item["probe_model"], item["data_scope"]) == (
+                "in_progress", "F2-5C", "registration_tracking",
+            )
+            assert item["source_ref"] == "新地址注册!A2:C2" and not item["visible_in_current_config"]
+            options = (await client.get("/overseas/models")).json()
+            assert {option["model_name"] for option in options if option["country_code"] == "TH-NEW"} == {
+                "VINNO 10", "X99 Series", "P5",
+            }
+            comparison_result = (await client.get("/overseas/comparison", params={"left": "TH", "right": "TH-NEW"})).json()
+            rows = {row["probe_model"]: row for row in comparison_result["rows"]}
+            assert rows["S2-9C"]["status"] == "left_only"
+            assert rows["F2-5C"]["status"] == "right_only"
+            assert rows["F2-5C"]["right"]["registration_status"] == "in_progress"
+            assert rows["G2-5C"]["status"] == "scope_only"
+            assert rows[""]["right"]["tracking_scope_status"] == "model_only"
+
+        with sqlite3.connect(database_path) as connection:
+            assert connection.execute("SELECT registration_status FROM overseas_registration_relations").fetchall() == [("completed",)]
+    finally:
+        await engine.dispose()
 
 
 @pytest.mark.asyncio
