@@ -1,7 +1,7 @@
 <template>
   <div class="registration-manage-page">
     <el-tabs v-model="registrationView" class="registration-data-tabs">
-      <div class="registration-actions">
+      <div v-if="registrationView === 'summary' || registrationView === 'detail'" class="registration-actions">
         <el-button type="primary" :icon="Plus" @click="openPackageDialog">新增注册资料包</el-button>
         <el-button @click="historyExpanded = true">查看注册资料版本（{{ packageGroups.length }}）</el-button>
         <span class="registration-source-note">注册红线以注册证和注册差异表的受控导入结果为准。</span>
