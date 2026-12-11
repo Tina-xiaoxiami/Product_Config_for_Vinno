@@ -53,10 +53,13 @@
             <span v-if="!row[side.key]" class="missing-evidence">未列出</span>
             <template v-else>
               <span>{{ row[side.key].model_name }}</span>
-              <el-link type="primary" class="evidence-link" :href="evidenceUrl(row[side.key])"
+              <el-link v-if="row[side.key].ce_page" type="primary" class="evidence-link"
+                :href="getOverseasCeReferenceUrl(row[side.key].ce_page)"
                 :title="row[side.key].source_refs.join(' · ')" target="_blank" rel="noopener">
-                {{ row[side.key].ce_page ? `原件第 ${row[side.key].ce_page} 页` : '原表' }}
+                原件第 {{ row[side.key].ce_page }} 页
               </el-link>
+              <el-button v-else link type="primary" class="evidence-link"
+                :title="row[side.key].source_refs.join(' · ')" @click="emit('open-workbook', row[side.key])">原表</el-button>
             </template>
           </template>
         </el-table-column>
@@ -77,7 +80,6 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import {
-  getKnowledgeDocumentPreviewUrl,
   getOverseasCeReferenceUrl,
   getOverseasRegistrationComparison,
   getOverseasRegistrationModels,
@@ -91,6 +93,7 @@ const props = defineProps({
   initialCountry: String,
   snapshotId: Number
 })
+const emit = defineEmits(['open-workbook'])
 const left = ref('CE')
 const right = ref(props.initialCountry === 'CE' ? '' : props.initialCountry || '')
 const series = ref('')
@@ -142,9 +145,6 @@ const pageRows = computed(() => visibleRows.value.slice((page.value - 1) * pageS
 const emptyText = computed(() => onlyDifferences.value && counts.value.both ? '当前范围未发现差异' : '当前范围无探头记录')
 const rowKey = row => JSON.stringify([row.model_name, row.probe_model])
 const rowClass = ({ row }) => `registration-difference-${row.status}`
-const evidenceUrl = evidence => evidence.ce_page
-  ? getOverseasCeReferenceUrl(evidence.ce_page)
-  : getKnowledgeDocumentPreviewUrl(evidence.source_document_id)
 
 watch(series, () => { modelKeys.value = [] })
 watch([left, right], () => {

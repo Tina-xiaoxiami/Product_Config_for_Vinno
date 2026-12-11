@@ -20,6 +20,7 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.responses import FileResponse
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
@@ -45,6 +46,7 @@ from app.schemas.registration import (
     OverseasRegistrationCountryList,
     OverseasRegistrationRelationList,
     OverseasRegistrationSnapshotList,
+    OverseasRegistrationWorkbook,
     OverseasRegistrationDraftRequest,
     OverseasNameMappingCreate,
     OverseasNameMappingDeleteResult,
@@ -56,6 +58,7 @@ from app.schemas.registration import (
     OverseasSeriesMappingList,
 )
 from app.services.registration_file_preview import preview_certificate, preview_difference
+from app.services.knowledge_sources import CitationSourceError, verified_original
 from app.services.registration_packages import (
     get_registration_package_version_mapping_review,
     RegistrationPackageError,
@@ -203,6 +206,38 @@ async def overseas_registration_snapshots(db: AsyncSession = Depends(get_db)):
 
     items = await list_overseas_registration_snapshots(db)
     return OverseasRegistrationSnapshotList(items=items, total=len(items))
+
+
+@router.get("/overseas/snapshots/{snapshot_id}/workbook", response_model=OverseasRegistrationWorkbook)
+async def overseas_registration_workbook(
+    snapshot_id: int,
+    sheet: str | None = Query(None, min_length=1, max_length=31),
+    row: int | None = Query(None, ge=1, le=1048576),
+    db: AsyncSession = Depends(get_db),
+):
+    snapshot = (
+        await db.execute(select(
+            OverseasRegistrationSnapshot.source_document_id,
+            OverseasRegistrationSnapshot.source_sha256,
+        ).where(
+            OverseasRegistrationSnapshot.id == snapshot_id,
+            OverseasRegistrationSnapshot.status.in_(("active", "superseded")),
+        ))
+    ).one_or_none()
+    if snapshot is None:
+        raise HTTPException(status_code=404, detail="已发布的海外注册快照不存在")
+    try:
+        document, data = await verified_original(db, snapshot.source_document_id, snapshot.source_sha256)
+        preview = await asyncio.to_thread(
+            read_workbook_preview, data, file_name=document["file_name"], focus_sheet=sheet, focus_row=row,
+        )
+    except CitationSourceError as error:
+        raise HTTPException(status_code=error.status, detail=str(error)) from error
+    except WorkbookPreviewError as error:
+        raise HTTPException(status_code=415, detail=str(error)) from error
+    return OverseasRegistrationWorkbook(
+        file_name=document["file_name"], source_sha256=snapshot.source_sha256, **preview,
+    )
 
 
 def _prepare_overseas_draft(database: Path, file_path: str):

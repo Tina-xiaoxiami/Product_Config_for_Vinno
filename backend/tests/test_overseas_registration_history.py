@@ -5,6 +5,7 @@ from pathlib import Path
 import sqlite3
 
 import httpx
+import openpyxl
 import pytest
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -187,6 +188,7 @@ async def test_compare_ce_with_a_country_and_filter_by_registered_model(tmp_path
                 "A2-5C": "unpaired", "CE-ONLY": "left_only", "LOCAL": "right_only", "S2-9C": "both",
             }
             assert rows["S2-9C"]["left"]["ce_page"] == 2
+            assert rows["S2-9C"]["right"]["snapshot_id"] == staged["snapshot_id"]
             assert rows["S2-9C"]["left"]["source_refs"] == ["机型第 3 页", "探头第 2、3 页"]
             assert len(rows["S2-9C"]["right"]["source_refs"]) == 2
             scoped = (await client.get("/overseas/comparison", params={
@@ -202,6 +204,52 @@ async def test_compare_ce_with_a_country_and_filter_by_registered_model(tmp_path
             missing = (await client.get("/overseas/comparison", params={"left": "CE", "right": "TH"})).json()
             assert not missing["left_available"]
             assert {row["status"] for row in missing["rows"]} == {"unpaired"}
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_workbook_preview_opens_the_snapshot_version_at_the_cited_row(tmp_path):
+    source = tmp_path / "overseas-test.xlsx"
+    workbook = openpyxl.Workbook()
+    workbook.active.title = "原表"
+    workbook.active.append(["国家", "型号", "探头"])
+    workbook.active.cell(row=589, column=2, value="Series test")
+    workbook.active.cell(row=589, column=3, value="P-10")
+    workbook.create_sheet("其他资料").append(["说明"])
+    workbook.save(source)
+
+    database_path = tmp_path / "registrations.db"
+    _create_database(database_path, source)
+    migrate_overseas_registration_history_schema(database_path)
+    staged = stage_overseas_registration_snapshot(
+        database_path, preview=_preview(source), matches=_matches(), source_document_id=1,
+    )
+    endpoint = f"/overseas/snapshots/{staged['snapshot_id']}/workbook"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{database_path}")
+    session_factory = async_sessionmaker(engine, expire_on_commit=False)
+    app = FastAPI()
+    app.include_router(registration.router)
+
+    async def database():
+        async with session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = database
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            assert (await client.get(endpoint)).status_code == 404
+            publish_overseas_registration_snapshot(database_path, snapshot_id=staged["snapshot_id"], confirmed_by="owner")
+            response = await client.get(endpoint, params={"sheet": "原表", "row": 589})
+            assert response.status_code == 200, response.text
+            payload = response.json()
+            assert payload["source_sha256"] == hashlib.sha256(source.read_bytes()).hexdigest()
+            first, second = payload["sheets"]
+            assert first["row_start"] > 1 and first["truncated"]
+            assert first["rows"][589 - first["row_start"]] == ["", "Series test", "P-10"]
+            assert second["row_start"] == 1 and second["rows"] == [["说明"]]
+            source.write_bytes(b"wrong version")
+            assert (await client.get(endpoint)).status_code == 409
     finally:
         await engine.dispose()
 

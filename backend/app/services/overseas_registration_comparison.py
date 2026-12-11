@@ -71,6 +71,7 @@ class RegistrationModelOption(BaseModel):
 class ComparisonEvidence(BaseModel):
     model_name: str
     source_document_id: int | None = None
+    snapshot_id: int | None = None
     source_refs: list[str] = Field(default_factory=list)
     ce_page: int | None = None
 
@@ -127,7 +128,7 @@ async def compare_overseas_registrations(
     result = await session.execute(
         text(f"""
             SELECT relation.country_code, relation.model_name, relation.probe_model, relation.normalized_probe,
-                   relation.source_ref, snapshot.source_document_id
+                   relation.source_ref, snapshot.source_document_id, snapshot.id AS snapshot_id
             {_ACTIVE_RELATIONS}
             WHERE relation.country_code IN :countries AND relation.country_code != 'CE'
             ORDER BY relation.id
@@ -144,7 +145,7 @@ async def compare_overseas_registrations(
         pair = (model_key, row["normalized_probe"])
         probe_names.setdefault(pair, row["probe_model"])
         evidence = pairs[country].setdefault(pair, ComparisonEvidence(
-            model_name=model_name, source_document_id=row["source_document_id"],
+            model_name=model_name, source_document_id=row["source_document_id"], snapshot_id=row["snapshot_id"],
         ))
         if row["source_ref"] and row["source_ref"] not in evidence.source_refs:
             evidence.source_refs.append(row["source_ref"])

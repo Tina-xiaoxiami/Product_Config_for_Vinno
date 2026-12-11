@@ -300,6 +300,7 @@
             :countries="overseasCountries"
             :initial-country="overseasCountryCode"
             :snapshot-id="overseasActiveSnapshot?.id"
+            @open-workbook="openOverseasWorkbook"
           />
           <template v-else>
           <div class="overseas-toolbar">
@@ -372,10 +373,8 @@
                 <el-button
                   link
                   type="primary"
-                  tag="a"
-                  :href="getKnowledgeDocumentPreviewUrl(scope.row.source_document_id)"
-                  target="_blank"
-                  rel="noopener"
+                  :title="scope.row.source_ref"
+                  @click="openOverseasWorkbook(scope.row)"
                 >
                   查看原表
                 </el-button>
@@ -785,9 +784,14 @@
       width="86%"
       top="5vh"
       :close-on-click-modal="false"
+      @opened="scrollToArtifactReference"
+      @close="artifactPreviewRequest++"
     >
-      <div v-loading="artifactPreviewLoading" class="artifact-preview">
-        <el-tabs v-if="artifactPreview.sheets.length" v-model="artifactPreviewSheet">
+      <div ref="artifactPreviewContent" v-loading="artifactPreviewLoading" class="artifact-preview">
+        <p v-if="artifactPreviewLocation" class="artifact-preview-location">
+          原表位置 <strong>{{ artifactPreviewLocation.ref }}</strong>
+        </p>
+        <el-tabs v-if="artifactPreview.sheets.length" v-model="artifactPreviewSheet" @tab-change="scrollToArtifactReference">
           <el-tab-pane
             v-for="sheet in artifactPreview.sheets"
             :key="sheet.name"
@@ -796,7 +800,7 @@
           >
             <el-alert
               v-if="sheet.truncated"
-              title="表格过大，此处仅显示前面部分内容；完整内容请下载原件。"
+              title="此处仅显示部分行或列，完整内容可下载原件查看。"
               type="warning"
               :closable="false"
               class="dialog-alert"
@@ -804,8 +808,9 @@
             <div class="artifact-preview-scroll">
               <table class="artifact-preview-table">
                 <tbody>
-                  <tr v-for="(row, rowIndex) in sheet.rows" :key="rowIndex">
-                    <th scope="row">{{ rowIndex + 1 }}</th>
+                  <tr v-for="(row, rowIndex) in sheet.rows" :key="rowIndex"
+                    :class="{ 'artifact-preview-reference-row': isArtifactReferenceRow(sheet, rowIndex) }">
+                    <th scope="row">{{ (sheet.row_start || 1) + rowIndex }}</th>
                     <td v-for="(cell, cellIndex) in row" :key="cellIndex">{{ cell }}</td>
                   </tr>
                 </tbody>
@@ -822,13 +827,14 @@
       <template #footer>
         <span class="artifact-preview-name">{{ artifactPreview.file_name }}</span>
         <el-button @click="artifactPreviewVisible = false">关闭</el-button>
-        <el-button link type="primary" @click="openArtifactLocally('reveal')">
+        <el-button v-if="artifactPreviewTarget?.versionId" link type="primary" @click="openArtifactLocally('reveal')">
           在访达中显示
         </el-button>
-        <el-button link type="primary" @click="openArtifactLocally('open')">
+        <el-button v-if="artifactPreviewTarget?.versionId" link type="primary" @click="openArtifactLocally('open')">
           本机打开
         </el-button>
         <el-button
+          v-if="artifactPreviewDownloadUrl"
           type="primary"
           tag="a"
           :href="artifactPreviewDownloadUrl"
@@ -1114,7 +1120,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { formatCountryCode } from '../utils/countryNames.js'
 import { registrationModelOptions } from '../utils/overseasRegistrationModels.js'
 import OverseasRegistrationCompare from '../components/OverseasRegistrationCompare.vue'
@@ -1139,6 +1145,7 @@ import {
   getOverseasRegistrationModels,
   getOverseasRegistrationRelations,
   getOverseasRegistrationSnapshots,
+  getOverseasRegistrationWorkbook,
   getOverseasNameMappings,
   saveOverseasNameMapping,
   deleteOverseasNameMapping,
@@ -1305,28 +1312,72 @@ const artifactPreviewTitle = ref('原件预览')
 const artifactPreviewDownloadUrl = ref('')
 const artifactPreviewSheet = ref('')
 const artifactPreview = ref({ file_name: '', sheets: [] })
-const artifactPreviewTarget = ref({ versionId: null, artifactType: '' })
+const artifactPreviewTarget = ref(null)
+const artifactPreviewLocation = ref(null)
+const artifactPreviewContent = ref(null)
+let artifactPreviewRequest = 0
 
-const openArtifactPreview = async (version, artifactType) => {
-  const artifact = artifactType === 'certificate' ? version?.certificate : version?.difference
-  if (!artifact) return
-  artifactPreviewTitle.value = `${ARTIFACT_PREVIEW_LABEL[artifactType] || '原件'}预览`
-  artifactPreviewDownloadUrl.value = artifact.preview_url
-  artifactPreviewTarget.value = { versionId: version.id, artifactType }
+const isArtifactReferenceRow = (sheet, rowIndex) => artifactPreviewLocation.value?.sheet === sheet.name
+  && artifactPreviewLocation.value.row === (sheet.row_start || 1) + rowIndex
+
+const scrollToArtifactReference = async () => {
+  await nextTick()
+  const location = artifactPreviewLocation.value
+  if (location?.sheet !== artifactPreviewSheet.value) return
+  artifactPreviewContent.value?.querySelector('.artifact-preview-reference-row')
+    ?.scrollIntoView({ block: 'center', inline: 'nearest' })
+}
+
+const openWorkbookPreview = async ({ title, target, location, load, downloadUrl }) => {
+  const request = ++artifactPreviewRequest
+  artifactPreviewTitle.value = title
+  artifactPreviewDownloadUrl.value = ''
+  artifactPreviewTarget.value = target
+  artifactPreviewLocation.value = location
   artifactPreviewVisible.value = true
   artifactPreviewLoading.value = true
   artifactPreview.value = { file_name: '', sheets: [] }
   artifactPreviewSheet.value = ''
   try {
-    const result = await getRegistrationArtifactSheets(version.id, artifactType)
+    const result = await load()
+    if (request !== artifactPreviewRequest) return
     artifactPreview.value = result
-    artifactPreviewSheet.value = result.sheets?.[0]?.name || ''
+    artifactPreviewSheet.value = result.sheets.find(sheet => sheet.name === location?.sheet)?.name
+      || result.sheets[0]?.name || ''
+    artifactPreviewDownloadUrl.value = downloadUrl(result)
+    await scrollToArtifactReference()
   } catch (error) {
+    if (request !== artifactPreviewRequest) return
     artifactPreviewVisible.value = false
     ElMessage.error(error?.response?.data?.detail || '原件在线预览失败，请下载原件查看')
   } finally {
-    artifactPreviewLoading.value = false
+    if (request === artifactPreviewRequest) artifactPreviewLoading.value = false
   }
+}
+
+const openArtifactPreview = (version, artifactType) => {
+  const artifact = artifactType === 'certificate' ? version?.certificate : version?.difference
+  if (!artifact) return
+  return openWorkbookPreview({
+    title: `${ARTIFACT_PREVIEW_LABEL[artifactType] || '原件'}预览`,
+    target: { versionId: version.id, artifactType },
+    location: null,
+    load: () => getRegistrationArtifactSheets(version.id, artifactType),
+    downloadUrl: () => artifact.preview_url
+  })
+}
+
+const openOverseasWorkbook = ({ snapshot_id: snapshotId, source_document_id: documentId, source_ref, source_refs }) => {
+  const ref = (source_refs?.[0] || source_ref || '').split('|', 1)[0]
+  const match = ref.match(/^(.+)!\$?[A-Z]+\$?(\d+)(?::\$?[A-Z]+\$?\d+)?$/i)
+  const location = match ? { sheet: match[1], row: Number(match[2]), ref } : null
+  return openWorkbookPreview({
+    title: '海外注册原表',
+    target: null,
+    location,
+    load: () => getOverseasRegistrationWorkbook(snapshotId, location ? { sheet: location.sheet, row: location.row } : {}),
+    downloadUrl: result => `${getKnowledgeDocumentPreviewUrl(documentId)}?version_id=${result.source_sha256}`
+  })
 }
 
 // 后端就跑在本机，因此可直接调用系统默认程序打开原件（仅本机请求有效）。
@@ -2117,6 +2168,8 @@ onMounted(async () => {
 .artifact-preview-table { border-collapse: collapse; color: #334155; font-size: 12px; }
 .artifact-preview-table th, .artifact-preview-table td { padding: 5px 8px; border: 1px solid #e2e8f0; text-align: left; white-space: nowrap; }
 .artifact-preview-table th { position: sticky; left: 0; background: #f8fafc; color: #94a3b8; font-weight: 400; text-align: right; }
+.artifact-preview-table .artifact-preview-reference-row > * { background: var(--el-color-primary-light-9); color: var(--el-color-primary-dark-2); }
+.artifact-preview-location { margin: 0 0 8px; color: var(--el-text-color-secondary); font-size: 13px; }
 .artifact-preview-name { float: left; color: #94a3b8; font-size: 12px; line-height: 32px; }
 .difference-toolbar { display: grid; grid-template-columns: minmax(240px, 0.8fr) minmax(220px, 1fr) auto; gap: 10px; align-items: center; }
 .difference-actions { display: flex; gap: 8px; }

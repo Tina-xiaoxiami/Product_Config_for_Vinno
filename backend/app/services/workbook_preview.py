@@ -7,15 +7,18 @@
 from __future__ import annotations
 
 from datetime import datetime, time
+from io import BytesIO
 from pathlib import Path
 from typing import BinaryIO
+from xml.etree.ElementTree import ParseError
+from zipfile import BadZipFile
 
 from openpyxl import load_workbook
 
 
 MAX_PREVIEW_ROWS = 500
 MAX_PREVIEW_COLUMNS = 40
-_PREVIEWABLE_SUFFIXES = {".xlsx", ".xlsm"}
+_PREVIEWABLE_SUFFIXES = {".xls", ".xlsx", ".xlsm"}
 
 
 class WorkbookPreviewError(ValueError):
@@ -35,33 +38,86 @@ def _cell_text(value: object) -> str:
 
 
 def read_workbook_preview(
-    path: str | Path,
+    source: str | Path | bytes,
     *,
+    file_name: str | None = None,
+    focus_sheet: str | None = None,
+    focus_row: int | None = None,
     max_rows: int = MAX_PREVIEW_ROWS,
     max_columns: int = MAX_PREVIEW_COLUMNS,
 ) -> dict:
-    """按工作表返回二维单元格文本；超出行列上限的部分截断并标记。"""
+    """按工作表返回单元格文本，定位超出默认预览范围的引用行。"""
 
-    target = Path(path)
-    if not target.is_file():
+    target = None if isinstance(source, bytes) else Path(source)
+    if target is not None and not target.is_file():
         raise FileNotFoundError(target)
-    if target.suffix.lower() not in _PREVIEWABLE_SUFFIXES:
+    suffix = Path(file_name or target or "").suffix.lower()
+    if suffix not in _PREVIEWABLE_SUFFIXES:
         raise WorkbookPreviewError("该表格格式暂不支持在线预览，请下载原件查看")
 
-    workbook = load_workbook(target, read_only=True, data_only=True)
+    def start_row(name: str, height: int) -> int:
+        if name == focus_sheet and focus_row is not None and max_rows < focus_row <= height:
+            return min(focus_row - min(12, max_rows - 1), height - max_rows + 1)
+        return 1
+
+    def sheet_preview(name, height, width, start, values):
+        rows = [[_cell_text(value) for value in row] for row in values]
+        return {
+            "name": name,
+            "row_start": start,
+            "rows": rows,
+            "truncated": start > 1 or height > max_rows or width > max_columns,
+        }
+
+    if suffix == ".xls":
+        import xlrd
+        from app.services.overseas_registration_preview import _xlrd_cell_value
+
+        try:
+            workbook = xlrd.open_workbook(
+                filename=str(target) if target else None,
+                file_contents=source if isinstance(source, bytes) else None,
+                on_demand=True,
+            )
+        except (xlrd.XLRDError, OSError, ValueError) as error:
+            raise WorkbookPreviewError("无法读取旧版 Excel 原件") from error
+        try:
+            sheets = []
+            for sheet in workbook.sheets():
+                start = start_row(sheet.name, sheet.nrows)
+                values = (
+                    (_xlrd_cell_value(cell, workbook) for cell in sheet.row_slice(index, end_colx=max_columns))
+                    for index in range(start - 1, min(sheet.nrows, start - 1 + max_rows))
+                )
+                sheets.append(sheet_preview(sheet.name, sheet.nrows, sheet.ncols, start, values))
+            return {"sheets": sheets}
+        finally:
+            workbook.release_resources()
+
+    if isinstance(source, bytes):
+        from app.services.knowledge_content import KnowledgeContentError, validate_office_package
+
+        try:
+            validate_office_package(source, ".xlsx", xml_only=True)
+        except KnowledgeContentError as error:
+            raise WorkbookPreviewError(str(error)) from error
+        except (BadZipFile, ParseError, ValueError) as error:
+            raise WorkbookPreviewError("无法读取 Excel 原件") from error
+    try:
+        workbook = load_workbook(target if target else BytesIO(source), read_only=True, data_only=True, keep_links=False)
+    except (BadZipFile, OSError, ValueError) as error:
+        raise WorkbookPreviewError("无法读取 Excel 原件") from error
     try:
         sheets = []
         for sheet in workbook.worksheets:
-            rows: list[list[str]] = []
-            truncated = False
-            for index, values in enumerate(sheet.iter_rows(values_only=True)):
-                if index >= max_rows:
-                    truncated = True
-                    break
-                if len(values) > max_columns:
-                    truncated = True
-                rows.append([_cell_text(value) for value in values[:max_columns]])
-            sheets.append({"name": sheet.title, "rows": rows, "truncated": truncated})
+            if sheet.max_row is None or sheet.max_column is None:
+                sheet.calculate_dimension(force=True)
+            start = start_row(sheet.title, sheet.max_row or 0)
+            values = sheet.iter_rows(
+                min_row=start, max_row=min(sheet.max_row or 0, start - 1 + max_rows),
+                max_col=min(sheet.max_column or 0, max_columns), values_only=True,
+            )
+            sheets.append(sheet_preview(sheet.title, sheet.max_row or 0, sheet.max_column or 0, start, values))
         return {"sheets": sheets}
     finally:
         workbook.close()

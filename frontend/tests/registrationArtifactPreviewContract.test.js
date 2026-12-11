@@ -24,3 +24,15 @@ test('registration artifacts preview in-app while the original stays downloadabl
   assert.match(api, /export const getRegistrationArtifactSheets/)
   assert.match(api, /artifacts\/\$\{artifactType\}\/sheets/)
 })
+
+test('both overseas entry points use the workbook dialog and preserve the source row', () => {
+  const view = read('../src/views/RegistrationManage.vue')
+  const compare = read('../src/components/OverseasRegistrationCompare.vue')
+  const api = read('../src/api/data.js')
+  assert.match(compare, /emit\('open-workbook', row\[side.key\]\)/)
+  assert.match(view, /@open-workbook="openOverseasWorkbook"/)
+  assert.match(view, /@click="openOverseasWorkbook\(scope.row\)"/)
+  assert.match(view, /artifact-preview-reference-row/)
+  assert.match(view, /sheet\.row_start/)
+  assert.match(api, /overseas\/snapshots\/\$\{snapshotId\}\/workbook/)
+})
