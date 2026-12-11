@@ -37,14 +37,16 @@
       </el-alert>
       <el-empty v-if="!right" description="请选择对比国家或地区" :image-size="50" />
       <div v-else-if="result" class="compare-summary">
-        <el-tag type="primary" effect="light">仅基准列出 {{ counts.left_only }}</el-tag>
-        <el-tag type="warning" effect="light">仅对比方列出 {{ counts.right_only }}</el-tag>
-        <el-tag type="success" effect="plain">两边均列出 {{ counts.both }}</el-tag>
-        <el-tag v-if="counts.unpaired" type="info" effect="plain">型号待对照 {{ counts.unpaired }}</el-tag>
-        <el-checkbox v-model="onlyDifferences">仅差异项</el-checkbox>
-        <el-link v-if="result.ce_title" type="primary" :href="getOverseasCeReferenceUrl()" target="_blank" rel="noopener">
-          查看 CE 原件（{{ result.ce_title }}）
-        </el-link>
+        <el-button v-for="status in filterStatuses" :key="status" size="small" class="compare-status-filter"
+          :type="statusLabels[status].type" :plain="selectedStatus !== status"
+          :aria-pressed="selectedStatus === status" @click="toggleStatusFilter(status)">
+          {{ statusLabels[status].label }} {{ counts[status] }}
+        </el-button>
+        <el-tag v-if="counts.unpaired" type="info" effect="plain"
+          title="另一边的资料没有匹配到同名型号。数字是涉及的型号与探头记录数。">
+          未找到同名型号 {{ counts.unpaired }}
+        </el-tag>
+        <el-checkbox v-model="onlyDifferences" @change="selectedStatus = ''">仅差异项</el-checkbox>
         <small>按同名型号和探头对齐。未列出表示在本次资料中未找到记录。</small>
       </div>
     </div>
@@ -71,7 +73,8 @@
         </el-table-column>
         <el-table-column label="对比结果" min-width="130">
           <template #default="{ row }">
-            <el-tag :type="statusLabels[row.status].type" size="small" effect="light">
+            <el-tag :type="statusLabels[row.status].type" size="small" effect="light"
+              :title="row.status === 'unpaired' ? `${countryName(row.left ? right : left)}的资料中未匹配到同名型号` : undefined">
               {{ statusLabels[row.status].label }}
             </el-tag>
           </template>
@@ -116,6 +119,7 @@ const error = ref('')
 const optionsError = ref('')
 const loading = ref(false)
 const onlyDifferences = ref(true)
+const selectedStatus = ref('')
 const page = ref(1)
 const pageSize = 50
 const controls = ref(null)
@@ -140,7 +144,12 @@ const statusLabels = {
   both: { type: 'success', label: '两边均列出' },
   left_only: { type: 'primary', label: '仅基准列出' },
   right_only: { type: 'warning', label: '仅对比方列出' },
-  unpaired: { type: 'info', label: '型号待对照' }
+  unpaired: { type: 'info', label: '未找到同名型号' }
+}
+const filterStatuses = ['left_only', 'right_only', 'both']
+const toggleStatusFilter = status => {
+  selectedStatus.value = selectedStatus.value === status ? '' : status
+  if (selectedStatus.value === 'both') onlyDifferences.value = false
 }
 const counts = computed(() => {
   const totals = { both: 0, left_only: 0, right_only: 0, unpaired: 0 }
@@ -151,10 +160,15 @@ const missingSources = computed(() => result.value ? [
   result.value.left_available ? '' : countryName(left.value),
   result.value.right_available ? '' : countryName(right.value)
 ].filter(Boolean) : [])
-const visibleRows = computed(() => (result.value?.rows || []).filter(row => !onlyDifferences.value || row.status !== 'both'))
+const visibleRows = computed(() => (result.value?.rows || []).filter(row =>
+  selectedStatus.value ? row.status === selectedStatus.value : !onlyDifferences.value || row.status !== 'both'
+))
 const pageRows = computed(() => visibleRows.value.slice((page.value - 1) * pageSize, page.value * pageSize))
 const tableMaxHeight = useRegistrationTableViewport({ region: tableRegion, controls, table, page, rows: visibleRows })
-const emptyText = computed(() => onlyDifferences.value && counts.value.both ? '当前范围未发现差异' : '当前范围无探头记录')
+const emptyText = computed(() => {
+  if (selectedStatus.value) return `当前范围没有「${statusLabels[selectedStatus.value].label}」的记录`
+  return onlyDifferences.value && counts.value.both ? '当前范围未发现差异' : '当前范围无探头记录'
+})
 const rowKey = row => JSON.stringify([row.model_name, row.probe_model])
 const rowClass = ({ row }) => `registration-difference-${row.status}`
 
@@ -205,6 +219,8 @@ watch([left, right, () => JSON.stringify(scopedModelKeys.value), appliedQuery, (
 .compare-toolbar .el-select { width: 124px; }
 .compare-search { display: flex; align-items: center; gap: 8px; flex: 1 1 190px; min-width: 0; }
 .compare-search .el-input { flex: 1 1 auto; min-width: 0; }
+.compare-status-filter { height: 24px; padding: 0 7px; }
+.compare-status-filter + .compare-status-filter { margin-left: 0; }
 .compare-summary small, .missing-evidence { color: var(--el-text-color-secondary); }
 .compare-note { margin-bottom: 10px; }
 .compare-pagination { justify-content: flex-end; margin-top: 10px; }
