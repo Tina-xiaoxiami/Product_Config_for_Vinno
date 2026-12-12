@@ -13,7 +13,7 @@ test('registration management exposes a simple overseas history query', () => {
   const view = read('../src/views/RegistrationManage.vue')
   const api = read('../src/api/data.js')
 
-  assert.match(view, /label="海外注册查询"/)
+  assert.match(view, /<el-tab-pane label="海外注册" name="overseas">/)
   assert.match(view, /data-testid="overseas-registration-query"/)
   assert.match(view, /仅注册历史数据/)
   assert.doesNotMatch(view, /不会进入当前配置管理列表|overseas-snapshot-row/)
@@ -87,7 +87,8 @@ test('registration management exposes a generic source-row review center', () =>
   const view = read('../src/views/RegistrationManage.vue')
   const api = read('../src/api/data.js')
 
-  assert.match(view, /label="数据审核与修正"/)
+  assert.match(view, /<el-button @click="reviewCenterVisible = true">待审核<\/el-button>/)
+  assert.match(view, /<el-drawer\s+v-model="reviewCenterVisible"\s+title="数据审核与修正"/)
   assert.match(view, /data-testid="data-review-center"/)
   assert.match(view, /原始识别值/)
   assert.match(view, /修正后内容/)

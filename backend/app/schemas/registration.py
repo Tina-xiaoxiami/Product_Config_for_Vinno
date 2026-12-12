@@ -35,6 +35,34 @@ class RegistrationModelList(BaseModel):
     limit: int
 
 
+class RegistrationModelScope(BaseModel):
+    registration_model_id: int | None = None
+    channel_count: int | None = None
+    source_document_id: int | None = None
+    package_id: int
+    package_name: str
+    registration_number: str | None = None
+    is_enabled: bool
+    version_id: int
+    version_no: int
+    status: str
+    effective_date: str | None = None
+    published_at: str | None = None
+
+
+class RegistrationModelCatalogItem(BaseModel):
+    model_key: str
+    model_name: str
+    scopes: list[RegistrationModelScope]
+
+
+class RegistrationModelCatalog(BaseModel):
+    items: list[RegistrationModelCatalogItem]
+    total: int
+    skip: int
+    limit: int
+
+
 class RegistrationMasterProbeItem(BaseModel):
     matrix_id: int
     probe_id: int

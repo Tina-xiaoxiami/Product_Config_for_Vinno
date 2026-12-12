@@ -1,5 +1,115 @@
 import { test, expect } from '@playwright/test'
 
+test('registration groups views by market and opens review without switching markets', async ({ page }) => {
+  await page.goto('/registration-manage')
+  const marketTabs = page.getByRole('tablist')
+  const domestic = marketTabs.getByRole('tab', { name: '国内注册' })
+  const overseas = marketTabs.getByRole('tab', { name: '海外注册' })
+  const summary = page.getByTestId('registration-difference-summary')
+  const detail = page.getByPlaceholder('搜索注册型号', { exact: true })
+  const addPackage = page.getByRole('button', { name: '新增注册资料包', exact: true })
+  const review = page.getByRole('button', { name: '待审核', exact: true })
+
+  await expect(marketTabs.getByRole('tab')).toHaveCount(2)
+  await expect(domestic).toHaveAttribute('aria-selected', 'true')
+  await expect(summary).toBeVisible()
+  await page.getByText('逐型号明细', { exact: true }).click()
+  await expect(detail).toBeVisible()
+  await expect(summary).toBeHidden()
+  await expect(addPackage).toBeVisible()
+  await page.getByRole('button', { name: /查看注册资料版本/ }).click()
+  const history = page.getByRole('dialog', { name: '注册资料版本' })
+  await expect(history).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(history).toBeHidden()
+
+  await overseas.click()
+  await expect(overseas).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByTestId('overseas-registration-query')).toBeVisible()
+  await expect(page.getByLabel('海外注册国家')).toBeVisible()
+  await expect(addPackage).toBeHidden()
+  await review.click()
+  const reviewDrawer = page.getByRole('dialog', { name: '数据审核与修正' })
+  await expect(reviewDrawer.getByTestId('data-review-center')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(reviewDrawer).toBeHidden()
+  await expect(overseas).toHaveAttribute('aria-selected', 'true')
+
+  await domestic.click()
+  await expect(detail).toBeVisible()
+  await page.getByText('差异汇总', { exact: true }).click()
+  await expect(summary).toBeVisible()
+
+  await page.setViewportSize({ width: 332, height: 720 })
+  await overseas.click()
+  await expect(overseas).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByRole('combobox', { name: '海外注册国家' })).toBeVisible()
+  await review.click()
+  await expect(reviewDrawer).toBeVisible()
+})
+
+test('domestic registration keeps compact search and probe headers visible while scrolling', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 760 })
+  const models = Array.from({ length: 55 }, (_, index) => ({
+    model_key: `model-${index + 1}`,
+    model_name: `注册测试型号 ${index + 1}`,
+    scopes: [{ registration_model_id: index + 1, package_id: 1, version_id: 1, version_no: 1,
+      status: 'active', is_enabled: true, registration_number: '测试证 1' }]
+  }))
+  models[54].scopes.push({ registration_model_id: 56, package_id: 2, version_id: 2, version_no: 1,
+    status: 'active', is_enabled: false, registration_number: '测试证 2' })
+  const probes = Array.from({ length: 55 }, (_, index) => ({
+    probe_model: `注册测试探头 ${index + 1}`,
+    registration_status: 'registered'
+  }))
+  await page.route(/\/api\/registrations\/model-catalog\?/, route => {
+    const query = new URL(route.request().url()).searchParams.get('q') || ''
+    return route.fulfill({ json: { items: models.filter(model => model.model_name.includes(query)) } })
+  })
+  await page.route(/\/api\/registrations\/models\/\d+\/probes(?:\?|$)/, route =>
+    route.fulfill({ json: { items: route.request().url().includes('/56/probes') ? probes.slice(0, -1) : probes } }))
+  await page.goto('/registration-manage')
+  await page.getByText('逐型号明细', { exact: true }).click()
+
+  const search = page.getByRole('textbox', { name: '搜索注册型号' })
+  const actions = page.getByRole('button', { name: '新增注册资料包', exact: true })
+  const panel = page.getByRole('region', { name: '逐型号明细' })
+  const modelList = panel.locator('.model-list')
+  const probeTableBody = panel.locator('.probe-table .el-scrollbar__wrap')
+  const header = panel.getByRole('columnheader', { name: '注册探头型号', exact: true })
+  await expect(panel.getByText('注册测试探头 55', { exact: true })).toBeAttached()
+  const searchTop = (await search.boundingBox()).y
+  const headerTop = (await header.boundingBox()).y
+  expect(searchTop).toBeCloseTo((await actions.boundingBox()).y, -1)
+
+  await modelList.evaluate(element => { element.scrollTop = 180 })
+  await probeTableBody.evaluate(element => { element.scrollTop = 180 })
+  await expect.poll(() => modelList.evaluate(element => element.scrollTop)).toBeGreaterThan(0)
+  await expect.poll(() => probeTableBody.evaluate(element => element.scrollTop)).toBeGreaterThan(0)
+  expect((await search.boundingBox()).y).toBe(searchTop)
+  expect((await header.boundingBox()).y).toBe(headerTop)
+
+  await search.fill('注册测试型号 55')
+  await search.press('Enter')
+  await expect(panel.getByRole('heading', { name: '注册测试型号 55', exact: true })).toBeVisible()
+  await expect.poll(() => probeTableBody.evaluate(element => element.scrollTop)).toBe(0)
+  await expect(modelList.getByRole('button', { name: /注册测试型号 55/ })).toHaveCount(1)
+
+  await panel.getByRole('button', { name: '对比变更' }).click()
+  const comparison = page.getByRole('dialog', { name: /注册测试型号 55.*注册变更对比/ })
+  await expect(comparison.getByText('跨证范围对比 · 承接关系待确认')).toBeVisible()
+  await expect(comparison.getByText('新增所列探头 1')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(comparison).toBeHidden()
+
+  await page.setViewportSize({ width: 702, height: 720 })
+  const workspace = page.locator('.workspace-content')
+  await expect.poll(() => workspace.evaluate(element => element.scrollWidth - element.clientWidth)).toBe(0)
+  await workspace.evaluate(element => { element.scrollTop = 180 })
+  await expect.poll(() => workspace.evaluate(element => element.scrollTop)).toBeGreaterThan(0)
+  await expect(search).toBeInViewport()
+})
+
 test('master data navigation groups measurement and keeps edited imports on their page', async ({ page }) => {
   page.setDefaultTimeout(10000)
   await page.goto('/models')

@@ -317,6 +317,77 @@ async def test_registration_master_data_lists_source_rows_by_registration_model(
 
 
 @pytest.mark.asyncio
+async def test_model_catalog_groups_certificates_and_includes_published_versions_without_model(tmp_path):
+    database_path = tmp_path / "product_config.db"
+    workbook_path = tmp_path / "registration.xlsx"
+    _create_database(database_path)
+    _write_registration_workbook(workbook_path)
+    migrate_registration_schema(database_path)
+    import_domestic_registration_workbook(database_path, workbook_path, source_document_id=1)
+    initial = _activate_imported_package(database_path, workbook_path)
+
+    with sqlite3.connect(database_path) as connection:
+        old_scope_id = connection.execute(
+            "SELECT id FROM registration_package_version_models WHERE version_id = ? AND normalized_name = 'vinno 10'",
+            (initial["id"],),
+        ).fetchone()[0]
+        connection.execute("UPDATE registration_package_versions SET status = 'superseded' WHERE id = ?", (initial["id"],))
+        other_package = connection.execute(
+            """INSERT INTO registration_packages (country_code, unit_code, display_name, registration_number, is_enabled)
+               VALUES ('CN', 'other', '另一张证书', 'CN-OTHER', 0)"""
+        ).lastrowid
+
+        def add_version(package_id, number, status, effective_date):
+            return connection.execute(
+                """
+                INSERT INTO registration_package_versions (
+                    package_id, version_no, status, effective_date, published_at,
+                    certificate_document_id, certificate_sha256, difference_document_id, difference_sha256,
+                    import_batch_id, snapshot_hash, pair_hash, diff_json, model_count, probe_count, matrix_count
+                )
+                SELECT ?, ?, ?, ?, ?, certificate_document_id, certificate_sha256,
+                    difference_document_id, difference_sha256, import_batch_id, snapshot_hash, ?, '{}', 0, 0, 0
+                FROM registration_package_versions WHERE id = ?
+                """,
+                (package_id, number, status, effective_date, effective_date, f"{package_id}-{number}", initial["id"]),
+            ).lastrowid
+
+        current_id = add_version(initial["package_id"], 2, "active", "2026-01-01")
+        other_id = add_version(other_package, 1, "active", "2026-12-01")
+        add_version(initial["package_id"], 3, "draft", "2026-12-11")
+        connection.execute(
+            """
+            INSERT INTO registration_package_version_models
+                (version_id, registration_model_id, model_name, normalized_name, channel_count)
+            SELECT ?, registration_model_id, model_name, normalized_name, channel_count
+            FROM registration_package_version_models WHERE id = ?
+            """,
+            (other_id, old_scope_id),
+        )
+
+    client, engine = await _client_for(database_path)
+    async with client:
+        response = await client.get(
+            "/api/registrations/model-catalog", params={"q": "ＶＩＮＮＯ １０", "limit": 1}
+        )
+        historical_endpoint = f"/api/registrations/models/{old_scope_id}/probes"
+        old_default = await client.get(historical_endpoint)
+        old_probes = await client.get(historical_endpoint, params={"include_history": "true"})
+    await engine.dispose()
+
+    assert response.status_code == 200
+    assert response.json()["total"] == 2
+    model, = response.json()["items"]
+    assert model["model_key"] == "vinno 10"
+    assert [scope["version_id"] for scope in model["scopes"]] == [current_id, other_id, initial["id"]]
+    assert model["scopes"][0]["registration_model_id"] is None
+    assert model["scopes"][1]["is_enabled"] is False
+    assert old_default.status_code == 404
+    assert old_probes.status_code == 200
+    assert old_probes.json()["total"] == 3
+
+
+@pytest.mark.asyncio
 async def test_registration_difference_summary_matches_original_compact_table(tmp_path):
     database_path = tmp_path / "product_config.db"
     workbook_path = tmp_path / "registration.xlsx"
