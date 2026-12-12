@@ -80,15 +80,22 @@
       <template #footer><el-button :disabled="savingSeries" @click="closeSeriesDialog()">取消</el-button><el-button type="primary" :loading="savingSeries" @click="saveNewSeries">保存</el-button></template>
     </el-dialog>
     <!-- 新增/编辑对话框 -->
-    <el-dialog v-model="dialogVisible" :title="editingId ? '编辑型号' : '新增型号'" width="500px">
-      <el-form :model="form" label-width="100px">
+    <el-dialog v-model="dialogVisible" :title="editingId ? '编辑型号' : '新增型号'" width="min(500px, calc(100vw - 32px))"
+      :before-close="closeModelDialog" :close-on-click-modal="!saving" :close-on-press-escape="!saving" :show-close="!saving">
+      <el-form :model="form" label-width="100px" :disabled="saving">
         <el-form-item label="所属系列">
           <el-select v-model="form.series_id" :disabled="!!editingId" placeholder="请选择所属系列">
             <el-option v-for="series in seriesList" :key="series.id" :label="series.name" :value="series.id" />
           </el-select>
         </el-form-item>
+        <el-form-item v-if="editingId" label="所属子系列">
+          <el-select v-model="selectedSubseries" multiple filterable clearable style="width:100%"
+            aria-label="所属子系列" placeholder="选择子系列">
+            <el-option v-for="group in subseriesOptions" :key="group.name" :label="group.name" :value="group.name" />
+          </el-select>
+        </el-form-item>
         <el-form-item label="型号名称">
-          <el-input v-model="form.name" placeholder="请输入型号名称" />
+          <el-input v-model="form.name" aria-label="型号名称" placeholder="请输入型号名称" />
         </el-form-item>
         <el-form-item label="描述">
           <el-input v-model="form.description" type="textarea" :rows="2" placeholder="可选" />
@@ -105,7 +112,7 @@
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
+        <el-button :disabled="saving" @click="closeModelDialog()">取消</el-button>
         <el-button type="primary" @click="handleSave" :loading="saving">保存</el-button>
       </template>
     </el-dialog>
@@ -113,11 +120,11 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted, onActivated, onDeactivated, watch, nextTick } from 'vue'
+import { ref, reactive, computed, onMounted, onUnmounted, onActivated, onDeactivated, watch, nextTick } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Collection, Grid, Folder, InfoFilled } from '@element-plus/icons-vue'
 import { getSeriesList, createSeries, getModels, getSubseries, saveSubseries, createModel, updateModel, setModelEnabled } from '../api/data'
-import { useRoute, useRouter } from 'vue-router'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import SubseriesEditor from '../components/SubseriesEditor.vue'
 import TableColumnSettings from '../components/TableColumnSettings.vue'
 import ModelGroupDisplaySettings from '../components/ModelGroupDisplaySettings.vue'
@@ -125,7 +132,7 @@ import CompetitorComparisonLink from '../components/CompetitorComparisonLink.vue
 import { orderManagementGroups, rememberGroupSiblingOrder, orderModelCatalog, moveModelToTarget, visibleManagementGroups, loadPersonalList, savePersonalList } from '../utils/modelPersonalLayout'
 import { MODEL_TABLE_COLUMNS, loadColumnLayout, saveColumnLayout, normalizeColumnLayout } from '../utils/tableColumnLayout'
 import { applySharedMemberships, buildManagementGroups, loadCompleteModelCatalog, createGroupEditorRequest } from '../utils/modelManagementGroups'
-import { assignModelSubseriesPayload, modelFitsSubseries } from '../utils/assignModelSubseries'
+import { assignModelSubseriesPayload, editModelSubseriesPayload, modelFitsSubseries, modelSubseriesMemberships, sameModelSubseries } from '../utils/assignModelSubseries'
 import { formatTime } from '../utils/modelHelpers'
 
 const columnStorageKey = 'models-table-column-layout-v1'
@@ -275,6 +282,45 @@ const form = reactive({
   status: '生产中',
   sort_order: 0
 })
+const selectedSubseries = ref([])
+const savedSubseries = ref([])
+const savedModel = ref('')
+const savedModelName = ref('')
+const subseriesOptions = computed(() => {
+  const series = seriesList.value.find(item => item.id === form.series_id)?.name
+  return (sharedGroups.value.groups || []).filter(group =>
+    savedSubseries.value.includes(group.name) || modelFitsSubseries(group, series))
+})
+const modelFields = () => ({ name: form.name, description: form.description, status: form.status, sort_order: form.sort_order })
+const modelFormSnapshot = () => JSON.stringify([form.series_id, modelFields()])
+const subseriesDirty = computed(() => !sameModelSubseries(savedSubseries.value, selectedSubseries.value))
+const modelDialogDirty = computed(() => subseriesDirty.value || modelFormSnapshot() !== savedModel.value)
+function beforeModelDialogUnload(event) {
+  if (pageActive && dialogVisible.value && (saving.value || modelDialogDirty.value)) {
+    event.preventDefault()
+    event.returnValue = ''
+  }
+}
+async function canCloseModelDialog() {
+  if (saving.value) return false
+  if (!modelDialogDirty.value) return true
+  try {
+    await ElMessageBox.confirm('型号还有未保存的修改，确定放弃？', '未保存的修改',
+      { confirmButtonText: '放弃修改', cancelButtonText: '继续编辑', type: 'warning' })
+    return true
+  } catch { return false }
+}
+async function closeModelDialog(done) {
+  if (!await canCloseModelDialog()) return
+  if (typeof done === 'function') done()
+  else dialogVisible.value = false
+}
+onBeforeRouteLeave(async () => {
+  if (!dialogVisible.value) return true
+  if (!await canCloseModelDialog()) return false
+  dialogVisible.value = false
+  return true
+})
 
 let seriesLoadRequest = 0
 const loadSeries = async () => {
@@ -325,6 +371,10 @@ const handleCreate = () => {
   form.description = ''
   form.status = '生产中'
   form.sort_order = 0
+  savedSubseries.value = []
+  selectedSubseries.value = []
+  savedModel.value = modelFormSnapshot()
+  savedModelName.value = form.name
   dialogVisible.value = true
 }
 
@@ -335,41 +385,51 @@ const handleEdit = (row) => {
   form.description = row.description || ''
   form.status = row.status || '生产中'
   form.sort_order = row.sort_order || 0
+  savedSubseries.value = [...(row.sub_series || [])]
+  selectedSubseries.value = [...savedSubseries.value]
+  savedModel.value = modelFormSnapshot()
+  savedModelName.value = form.name
   dialogVisible.value = true
 }
 
 const handleSave = async () => {
+  if (saving.value) return
   if (!editingId.value && !form.series_id) { ElMessage.warning('请选择所属系列'); return }
-  if (!form.name) {
-    ElMessage.warning('请输入型号名称')
+  if (!form.name.trim()) { ElMessage.warning('请输入型号名称'); return }
+  if (editingId.value && subseriesDirty.value && form.name.trim() !== savedModelName.value.trim()) {
+    ElMessage.warning('型号名称和所属子系列请分开保存')
     return
   }
 
   saving.value = true
+  let groupsSaved = false
   try {
     if (editingId.value) {
-      await updateModel(editingId.value, {
-        name: form.name,
-        description: form.description,
-        status: form.status,
-        sort_order: form.sort_order
-      })
+      if (subseriesDirty.value) {
+        const latest = await getSubseries()
+        const payload = editModelSubseriesPayload(latest, editingId.value, savedSubseries.value, selectedSubseries.value)
+        const saved = payload ? await saveSubseries(payload) : latest
+        savedSubseries.value = modelSubseriesMemberships(saved, editingId.value)
+        selectedSubseries.value = [...savedSubseries.value]
+        groupsSaved = true
+      }
+      if (modelFormSnapshot() !== savedModel.value) await updateModel(editingId.value, modelFields())
       ElMessage.success('更新成功')
     } else {
-      await createModel({
-        series_id: form.series_id,
-        name: form.name,
-        description: form.description,
-        status: form.status,
-        sort_order: form.sort_order
-      })
+      await createModel({ series_id: form.series_id, ...modelFields() })
       ElMessage.success('创建成功')
     }
     dialogVisible.value = false
     await loadData()
   } catch (error) {
-    console.error('保存失败:', error)
-    ElMessage.error(error.response?.data?.detail || '保存失败')
+    const detail = error.response?.data?.detail || error.message || '保存失败'
+    if (groupsSaved) {
+      ElMessage.error(`子系列已同步，型号资料未保存：${detail}`)
+      await loadData()
+    } else {
+      ElMessage.error(detail)
+      if (subseriesDirty.value) await loadData()
+    }
   } finally {
     saving.value = false
   }
@@ -405,7 +465,13 @@ const handleToggleEnabled = async (row) => {
 }
 
 let initialized = false
-onMounted(async () => { await loadSeries(); initialized = true; openRequestedEditor() })
+onMounted(async () => {
+  window.addEventListener('beforeunload', beforeModelDialogUnload)
+  await loadSeries()
+  initialized = true
+  openRequestedEditor()
+})
+onUnmounted(() => window.removeEventListener('beforeunload', beforeModelDialogUnload))
 onActivated(() => { pageActive = true; if (initialized) { loadSeries(); openRequestedEditor() } })
 onDeactivated(() => { clearModelDrag(); pageActive = false; editorRequest.invalidate(); ++loadRequest; ++seriesLoadRequest; loading.value = false })
 </script>
