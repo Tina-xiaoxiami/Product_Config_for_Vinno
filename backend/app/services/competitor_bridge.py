@@ -31,17 +31,31 @@ def _field(key) -> str:
     return f'{key[0]}:{key[1]}'
 
 
-async def _members(db, name):
+async def _members(db, name, *, subseries=False):
     catalog = list((await db.scalars(select(ProductModel).where(
         ProductModel.is_enabled.is_(True),
         (ProductModel.status.is_(None) | (ProductModel.status != '已合并')),
     ))).all())
     parents = {row.id: row.name for row in (await db.scalars(select(ProductSeries))).all()}
-    name = comparison_series_name(name.strip())
-    candidates = [m for m in catalog if comparison_series_name(m.name) == name]
-    if not candidates:
-        raise BridgeNotFound('未找到该产品身份，不按型号前缀合并其他产品')
-    if name == 'VINNO 10':
+    name = name.strip()
+    unresolved = []
+    if subseries:
+        try:
+            groups = get_subseries_editor(catalog, parents)['groups']
+        except (ValueError, OSError) as error:
+            raise ParameterError('共享子系列暂不可用，请核对子系列定义') from error
+        group = next((entry for entry in groups if entry['name'] == name), None)
+        if group is None:
+            raise BridgeNotFound('未找到该我方子系列，请重新选择')
+        members = set(group['model_ids'])
+        candidates = [model for model in catalog if model.id in members]
+        unresolved = group['missing_models']
+    else:
+        name = comparison_series_name(name)
+        candidates = [m for m in catalog if comparison_series_name(m.name) == name]
+        if not candidates:
+            raise BridgeNotFound('未找到该产品身份，不按型号前缀合并其他产品')
+    if not subseries and name == 'VINNO 10':
         try:
             definition = get_subseries_editor(catalog, parents)
         except (ValueError, OSError) as error:
@@ -57,15 +71,20 @@ async def _members(db, name):
     if len(identities) != len(set(identities)):
         raise ParameterError('同一市场存在重复机型身份，请先核对')
     candidates.sort(key=lambda m: (not parents[m.series_id].endswith('-China'), m.name != name, m.series_id, m.id))
-    return name, candidates, parents
+    return name, candidates, parents, unresolved
 
 
-async def series_comparison(db, name: str, origin: str) -> dict:
-    name, members, parents = await _members(db, name)
+async def series_comparison(db, name: str, origin: str, *, subseries: bool = False) -> dict:
+    name, members, parents, unresolved = await _members(db, name, subseries=subseries)
     versions: dict = {}
     grouped: dict[str, dict] = {}
+    other_selections: dict[str, list[dict]] = {}
     issues: list[str] = []
+    included: list[dict] = []
+    excluded = [{'model': member, 'reason': '未匹配到唯一的启用机型'} for member in unresolved]
     for model in members:
+        scope = {'model': model.name, 'series': parents[model.series_id],
+                 'market': series_market(parents[model.series_id])}
         if model.series_id not in versions:
             try:
                 versions[model.series_id] = await current_snapshot(db, model.series_id)
@@ -73,32 +92,52 @@ async def series_comparison(db, name: str, origin: str) -> dict:
                 versions[model.series_id] = None
                 issues.append(f'{parents[model.series_id]}没有已发布配置快照')
         if versions[model.series_id] is None:
+            excluded.append({**scope, 'reason': '没有已发布的配置版本'})
             continue
         metadata, snapshot = versions[model.series_id]
         if model.id not in {int(m['id']) for m in snapshot['models']}:
             issues.append(f'{model.name}不在当前发布快照{metadata["id"]}中')
+            excluded.append({**scope, 'reason': f'当前已发布配置表（{metadata["version_number"]}）未包含该型号'})
             continue
+        has_configuration = False
         for key, item in build_snapshot_item_comparison_index(snapshot).items():
             category = str(item.get('category') or '')
             selection = str(item.get('values', {}).get(str(model.id), {}).get('selection_config') or '').strip()
-            if selection not in USABLE_SELECTIONS:
+            if selection not in SELECTION_LABELS:
                 continue
             field = _field(key)
+            source_url = f'{origin}/api/competitor-bridge/configuration/{metadata["id"]}?' + urlencode({'model_id': model.id, 'field': field})
+            entry = {'modelId': model.id, 'model': model.name, 'seriesId': model.series_id,
+                     'market': scope['market'], 'versionId': metadata['id'], 'version': metadata['version_number'],
+                     'selection': selection, 'label': SELECTION_LABELS[selection], 'sourceUrl': source_url}
+            if selection not in USABLE_SELECTIONS:
+                if subseries:
+                    other_selections.setdefault(field, []).append(entry)
+                    has_configuration = True
+                continue
+            has_configuration = True
             label = str(item.get('zh_desc') or item.get('en_desc') or item.get('ipn') or field)
             row = grouped.setdefault(field, {'field':field, 'label':label, 'value':'', 'selections':[],
                                              '_source_names':[], '_category':category})
             for original_name in (item.get('zh_desc'), item.get('en_desc')):
                 if original_name and original_name not in row['_source_names']:
                     row['_source_names'].append(original_name)
-            source_url = f'{origin}/api/competitor-bridge/configuration/{metadata["id"]}?' + urlencode({'model_id':model.id, 'field':field})
-            row['selections'].append({'modelId':model.id, 'model':model.name, 'seriesId':model.series_id,
-                'market':series_market(parents[model.series_id]),
-                'versionId':metadata['id'], 'version':metadata['version_number'],
-                'selection':selection, 'label':SELECTION_LABELS[selection], 'sourceUrl':source_url})
+            row['selections'].append(entry)
+        if has_configuration:
+            included.append({**scope, 'version': metadata['version_number']})
+        else:
+            excluded.append({**scope, 'reason': '当前已发布配置表无可用于对比的配置项'})
     rows = list(grouped.values())
     for row in rows:
         selections = row['selections']
         row['value'] = ' / '.join(dict.fromkeys(s['label'] for s in selections))
+        if subseries:
+            selections = selections + other_selections.get(row['field'], [])
+            values = {entry['label'] for entry in selections}
+            if len(values) > 1:
+                row['value'] = '随型号而异'
+            elif len(selections) < len(included):
+                row['value'] += '（部分型号有记录）'
         row['selection'] = row['value']
         row['sourceVersion'] = ' / '.join(dict.fromkeys(s['version'] for s in selections))
         row['configuration'] = '；'.join(f"{s['model']}（{s['market'] or '市场待核'}） {s['version']} {s['label']}" for s in selections)
@@ -106,12 +145,17 @@ async def series_comparison(db, name: str, origin: str) -> dict:
         row['sourceLabel'] = '；'.join(dict.fromkeys(f"{s['model']} · {s['version']} · {s['label']}" for s in selections))
     await attach_descriptions(db, rows, members, parents, origin, issues)
     for row in rows:
+        if subseries:
+            row['selections'].extend(other_selections.get(row['field'], ()))
         row.pop('_source_names')
         row.pop('_category')
-    return {'series':name, 'rows':rows, 'aggregation':'union_of_published_supported_configurations',
-            'scopeNote':'系列能力全集；标选配可能因机型不同，不等同于所有机型均标配。说明资料与配置版本分别保留。',
-            'models':[{'id':m.id, 'name':m.name, 'seriesId':m.series_id} for m in members],
-            'issues':list(dict.fromkeys(issues))}
+    result = {'series': name, 'rows': rows, 'aggregation': 'union_of_published_supported_configurations',
+              'scopeNote': '系列能力全集；标选配可能因机型不同，不等同于所有机型均标配。说明资料与配置版本分别保留。',
+              'models': [{'id': m.id, 'name': m.name, 'seriesId': m.series_id} for m in members],
+              'issues': list(dict.fromkeys(issues))}
+    if subseries:
+        result['configurationScope'] = {'included': included, 'excluded': excluded}
+    return result
 
 
 async def configuration_evidence(db, version_id: int, model_id: int, field: str) -> str:

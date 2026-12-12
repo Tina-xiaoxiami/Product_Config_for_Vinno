@@ -165,3 +165,28 @@ async def test_shared_manual_scope_follows_row_model_and_exportable_original(tmp
             path.write_bytes(b'changed')
             failed = await item('VINNO 6')
             assert failed['descriptionStatus'] == 'unverified' and '/configuration/' in failed['sourceUrl']
+
+
+@pytest.mark.asyncio
+async def test_shared_subseries_keeps_available_members_and_explicit_variations(tmp_path, monkeypatch):
+    from app.services.competitor_bridge import BridgeNotFound, series_comparison
+
+    monkeypatch.setattr('app.services.competitor_bridge.get_subseries_editor', lambda *_: {'groups': [
+        {'name': '国内产品族', 'model_ids': [1, 2, 3], 'missing_models': ['待登记型号']},
+        {'name': '单一子系列', 'model_ids': [1], 'missing_models': []},
+    ]})
+    async with client_for(tmp_path) as (_, factory):
+        async with factory() as db:
+            result = await series_comparison(db, '国内产品族', 'http://localhost:3006', subseries=True)
+            scope = result['configurationScope']
+            assert [row['model'] for row in scope['included']] == ['VINNO 6', 'VINNO 6EXP']
+            assert {row['model'] for row in scope['excluded']} == {'Other', '待登记型号'}
+            rows = {row['field']: row for row in result['rows']}
+            assert rows['ipn:1000101']['value'] == '随型号而异'
+            assert rows['ipn:1000102']['value'] == '随型号而异'
+            assert [selection['selection'] for selection in rows['ipn:1000102']['selections']] == ['O', '#']
+            assert all('/configuration/' in item['sourceUrl'] for item in rows['ipn:1000102']['selections'])
+            single = await series_comparison(db, '单一子系列', 'http://localhost:3006', subseries=True)
+            assert single['rows'][0]['value'] == '标配'
+            with pytest.raises(BridgeNotFound):
+                await series_comparison(db, 'VINNO 6', 'http://localhost:3006', subseries=True)
