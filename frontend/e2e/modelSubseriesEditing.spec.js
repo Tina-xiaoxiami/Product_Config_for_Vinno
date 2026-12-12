@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test'
 
+test.use({ actionTimeout: 8000 })
+
 test('model editing can add and remove groups without changing its parent series', async ({ page }) => {
   const url = '/api/models/subseries'
   const original = await (await page.request.get(url)).json()
@@ -25,7 +27,7 @@ test('model editing can add and remove groups without changing its parent series
     const controls = editor.getByRole('combobox', { name: '所属子系列', exact: true })
     const dropdownId = await controls.getAttribute('aria-controls')
     const options = page.locator(`#${dropdownId}`)
-    await controls.click()
+    await controls.press('ArrowDown')
     await expect(options.getByRole('option', { name: 'ULTIMUS', exact: true })).toHaveCount(0)
     await options.getByRole('option', { name: newGroup, exact: true }).click()
     await options.getByRole('option', { name: oldGroup, exact: true }).click()
@@ -43,9 +45,11 @@ test('model editing can add and remove groups without changing its parent series
 
 
     const subseriesSaved = page.waitForResponse(response =>
-      response.url().endsWith(url) && response.request().method() === 'PUT' && response.ok())
+      response.url().endsWith(url) && response.request().method() === 'PUT', { timeout: 10000 })
     await editor.getByRole('button', { name: '保存', exact: true }).click()
-    const saved = await (await subseriesSaved).json()
+    const response = await subseriesSaved
+    expect(response.ok(), await response.text()).toBe(true)
+    const saved = await response.json()
     await expect(editor).not.toBeVisible()
     await expect(row.getByText(newGroup, { exact: true })).toBeVisible()
     await expect(row.getByText(oldGroup, { exact: true })).toHaveCount(0)
