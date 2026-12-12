@@ -39,6 +39,13 @@ test('registration groups views by market and opens review without switching mar
   await expect(detail).toBeVisible()
   await page.getByText('差异汇总', { exact: true }).click()
   await expect(summary).toBeVisible()
+
+  await page.setViewportSize({ width: 332, height: 720 })
+  await overseas.click()
+  await expect(overseas).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByRole('combobox', { name: '海外注册国家' })).toBeVisible()
+  await review.click()
+  await expect(reviewDrawer).toBeVisible()
 })
 
 test('master data navigation groups measurement and keeps edited imports on their page', async ({ page }) => {

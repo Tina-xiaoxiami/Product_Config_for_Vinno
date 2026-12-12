@@ -2291,6 +2291,17 @@ onMounted(async () => {
 .review-heading h3 { margin: 0 0 5px; color: #1f2937; }
 .review-heading p { margin: 0; color: #64748b; font-size: 13px; }
 .mapping-alert { margin-top: 12px; }
+@media (max-width: 455px) {
+  .registration-market-tabs > :deep(.el-tabs__header) { grid-column: 1 / -1; }
+  .registration-market-tabs > :deep(.el-tabs__content) { grid-row: 3; }
+  .registration-market-tabs :deep(.el-tabs__item) { padding-inline: 3px; }
+  .registration-review-entry {
+    grid-area: 2 / 1 / 3 / -1;
+    position: static;
+    padding: 0;
+    border: 0;
+  }
+}
 @media (max-width: 850px) {
   .difference-toolbar, .content-grid, .form-grid, .upload-grid, .review-toolbar { grid-template-columns: 1fr; }
   .difference-actions { flex-wrap: wrap; }
