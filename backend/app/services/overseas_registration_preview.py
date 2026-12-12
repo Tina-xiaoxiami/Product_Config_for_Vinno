@@ -20,10 +20,12 @@ from openpyxl import load_workbook
 from app.services.registration_rules import normalize_business_name
 
 
+NEW_ADDRESS_WORKSHEETS = ("新地址注册", "新地址注册-进行中")
+
 _SHEET_DEFAULTS = {
     "已完成注册": ("completed", "unspecified"),
     "进行中-暂未收到销售反馈": ("in_progress", "unspecified"),
-    "新地址注册": ("new_address_scope", "new"),
+    **dict.fromkeys(NEW_ADDRESS_WORKSHEETS, ("new_address_scope", "new")),
 }
 
 _JURISDICTIONS = {
@@ -881,7 +883,7 @@ def _parse_workbook(
                 registration_status = _status(default_status, row_text)
                 address_version = (
                     "new"
-                    if sheet_name == "新地址注册" or "新地址" in row_text
+                    if "新地址" in row_text
                     else default_address_version
                 )
                 resolved = resolve_overseas_row_cells(

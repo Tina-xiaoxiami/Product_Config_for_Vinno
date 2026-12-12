@@ -312,6 +312,7 @@ class OverseasRegistrationRelationItem(BaseModel):
     snapshot_date: str | None = None
     source_document_id: int
     data_scope: str
+    tracking_scope_status: str | None = None
     visible_in_current_config: bool
 
 
@@ -328,6 +329,7 @@ class OverseasRegistrationDraftRequest(BaseModel):
 
 class RegistrationArtifactSheet(BaseModel):
     name: str
+    row_start: int = 1
     rows: list[list[str]] = Field(default_factory=list)
     truncated: bool = False
 
@@ -335,3 +337,7 @@ class RegistrationArtifactSheet(BaseModel):
 class RegistrationArtifactWorkbook(BaseModel):
     file_name: str
     sheets: list[RegistrationArtifactSheet] = Field(default_factory=list)
+
+
+class OverseasRegistrationWorkbook(RegistrationArtifactWorkbook):
+    source_sha256: str

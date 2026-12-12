@@ -20,6 +20,7 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.responses import FileResponse
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
@@ -45,6 +46,7 @@ from app.schemas.registration import (
     OverseasRegistrationCountryList,
     OverseasRegistrationRelationList,
     OverseasRegistrationSnapshotList,
+    OverseasRegistrationWorkbook,
     OverseasRegistrationDraftRequest,
     OverseasNameMappingCreate,
     OverseasNameMappingDeleteResult,
@@ -56,6 +58,7 @@ from app.schemas.registration import (
     OverseasSeriesMappingList,
 )
 from app.services.registration_file_preview import preview_certificate, preview_difference
+from app.services.knowledge_sources import CitationSourceError, verified_original
 from app.services.registration_packages import (
     get_registration_package_version_mapping_review,
     RegistrationPackageError,
@@ -91,6 +94,18 @@ from app.services.overseas_registration_history import (
     rebuild_overseas_registration_draft,
     stage_overseas_registration_snapshot,
 )
+from app.services.overseas_registration_comparison import (
+    OverseasRegistrationComparison,
+    OverseasSnapshotComparison,
+    RegistrationModelOption,
+    SnapshotChange,
+    compare_overseas_snapshots,
+    compare_overseas_registrations,
+    list_overseas_model_options,
+    list_snapshot_comparison_models,
+    load_ce_reference,
+)
+from app.services.overseas_registration_tracking import OVERSEAS_SCOPE_PATTERN
 from app.services.overseas_registration_preview import (
     build_overseas_registration_preview,
     match_overseas_registration_master_data,
@@ -130,10 +145,11 @@ async def overseas_registration_countries(db: AsyncSession = Depends(get_db)):
 
 @router.get("/overseas/relations", response_model=OverseasRegistrationRelationList)
 async def overseas_registration_relations(
-    country_code: str | None = Query(None, pattern="^[A-Z]{2}$"),
+    country_code: str | None = Query(None, pattern=OVERSEAS_SCOPE_PATTERN),
     q: str | None = Query(None, max_length=200),
     skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=500),
+    model_key: list[str] = Query(default=[], max_length=600),
     db: AsyncSession = Depends(get_db),
 ):
     items, total = await list_overseas_registration_relations(
@@ -142,10 +158,48 @@ async def overseas_registration_relations(
         query=q,
         skip=skip,
         limit=limit,
+        model_keys=model_key,
     )
     return OverseasRegistrationRelationList(
         items=items, total=total, skip=skip, limit=limit
     )
+
+
+@router.get("/overseas/models", response_model=list[RegistrationModelOption])
+async def overseas_registration_model_options(
+    include_ce: bool = False, db: AsyncSession = Depends(get_db),
+):
+    try:
+        return await list_overseas_model_options(db, include_ce=include_ce)
+    except (OSError, ValueError) as error:
+        raise HTTPException(status_code=409, detail="无法读取受控 CE 对比基准，请核对原件与版本") from error
+
+
+@router.get("/overseas/comparison", response_model=OverseasRegistrationComparison)
+async def overseas_registration_comparison(
+    left: str = Query(pattern=OVERSEAS_SCOPE_PATTERN),
+    right: str = Query(pattern=OVERSEAS_SCOPE_PATTERN),
+    model_key: list[str] = Query(default=[], max_length=600),
+    q: str | None = Query(None, max_length=200),
+    db: AsyncSession = Depends(get_db),
+):
+    if left == right:
+        raise HTTPException(status_code=422, detail="请选择两个不同的国家或地区")
+    try:
+        return await compare_overseas_registrations(db, left=left, right=right, model_keys=model_key, query=q)
+    except (OSError, ValueError) as error:
+        raise HTTPException(status_code=409, detail="无法读取受控 CE 对比基准，请核对原件与版本") from error
+
+
+@router.get("/overseas/ce-reference")
+async def overseas_ce_reference():
+    try:
+        reference = await asyncio.to_thread(load_ce_reference)
+    except (OSError, ValueError) as error:
+        raise HTTPException(status_code=409, detail="无法读取受控 CE 对比原件") from error
+    if reference is None:
+        raise HTTPException(status_code=404, detail="尚无受控 CE 对比原件")
+    return FileResponse(reference[1], media_type="application/pdf")
 
 
 @router.get(
@@ -157,6 +211,79 @@ async def overseas_registration_snapshots(db: AsyncSession = Depends(get_db)):
 
     items = await list_overseas_registration_snapshots(db)
     return OverseasRegistrationSnapshotList(items=items, total=len(items))
+
+
+async def _overseas_snapshot_pair(
+    baseline_id: int = Query(gt=0),
+    target_id: int = Query(gt=0),
+    db: AsyncSession = Depends(get_db),
+) -> tuple[int, int]:
+    if baseline_id == target_id:
+        raise HTTPException(status_code=422, detail="请选择两个不同的快照")
+    found = await db.scalars(
+        select(OverseasRegistrationSnapshot.id).where(
+            OverseasRegistrationSnapshot.id.in_((baseline_id, target_id))
+        )
+    )
+    if len(found.all()) != 2:
+        raise HTTPException(status_code=404, detail="选中的海外注册快照不存在")
+    return baseline_id, target_id
+
+
+@router.get("/overseas/snapshots/comparison/models", response_model=list[RegistrationModelOption])
+async def overseas_snapshot_comparison_models(
+    snapshot_ids: tuple[int, int] = Depends(_overseas_snapshot_pair),
+    db: AsyncSession = Depends(get_db),
+):
+    return await list_snapshot_comparison_models(db, snapshot_ids)
+
+
+@router.get("/overseas/snapshots/comparison", response_model=OverseasSnapshotComparison)
+async def overseas_snapshot_comparison(
+    country_code: str | None = Query(None, pattern=OVERSEAS_SCOPE_PATTERN),
+    model_key: list[str] = Query(default=[], max_length=600),
+    change: SnapshotChange | None = None,
+    skip: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=200),
+    snapshot_ids: tuple[int, int] = Depends(_overseas_snapshot_pair),
+    db: AsyncSession = Depends(get_db),
+):
+    return await compare_overseas_snapshots(
+        db, snapshot_ids=snapshot_ids, country_code=country_code,
+        model_keys=model_key, change=change, skip=skip, limit=limit,
+    )
+
+
+@router.get("/overseas/snapshots/{snapshot_id}/workbook", response_model=OverseasRegistrationWorkbook)
+async def overseas_registration_workbook(
+    snapshot_id: int,
+    sheet: str | None = Query(None, min_length=1, max_length=31),
+    row: int | None = Query(None, ge=1, le=1048576),
+    db: AsyncSession = Depends(get_db),
+):
+    snapshot = (
+        await db.execute(select(
+            OverseasRegistrationSnapshot.source_document_id,
+            OverseasRegistrationSnapshot.source_sha256,
+        ).where(
+            OverseasRegistrationSnapshot.id == snapshot_id,
+            OverseasRegistrationSnapshot.status.in_(("active", "superseded")),
+        ))
+    ).one_or_none()
+    if snapshot is None:
+        raise HTTPException(status_code=404, detail="已发布的海外注册快照不存在")
+    try:
+        document, data = await verified_original(db, snapshot.source_document_id, snapshot.source_sha256)
+        preview = await asyncio.to_thread(
+            read_workbook_preview, data, file_name=document["file_name"], focus_sheet=sheet, focus_row=row,
+        )
+    except CitationSourceError as error:
+        raise HTTPException(status_code=error.status, detail=str(error)) from error
+    except WorkbookPreviewError as error:
+        raise HTTPException(status_code=415, detail=str(error)) from error
+    return OverseasRegistrationWorkbook(
+        file_name=document["file_name"], source_sha256=snapshot.source_sha256, **preview,
+    )
 
 
 def _prepare_overseas_draft(database: Path, file_path: str):

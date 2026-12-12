@@ -273,7 +273,15 @@ export const getRegistrationPackageVersion = (versionId) =>
 export const getOverseasRegistrationCountries = () =>
   api.get('/registrations/overseas/countries')
 export const getOverseasRegistrationRelations = (params) =>
-  api.get('/registrations/overseas/relations', { params })
+  api.get('/registrations/overseas/relations', { params, paramsSerializer: { indexes: null } })
+export const getOverseasRegistrationModels = (includeCe = false) =>
+  api.get('/registrations/overseas/models', { params: { include_ce: includeCe } })
+export const getOverseasRegistrationComparison = (params, signal) =>
+  api.get('/registrations/overseas/comparison', { params, signal, paramsSerializer: { indexes: null } })
+export const getOverseasRegistrationSeries = () =>
+  api.get('/registrations/overseas/series-mappings')
+export const getOverseasCeReferenceUrl = (page) =>
+  '/api/registrations/overseas/ce-reference' + (page ? `#page=${page}` : '')
 export const getOverseasNameMappings = () =>
   api.get('/registrations/overseas/name-mappings')
 export const saveOverseasNameMapping = (payload) =>
@@ -282,6 +290,12 @@ export const deleteOverseasNameMapping = (params) =>
   api.delete('/registrations/overseas/name-mappings', { params })
 export const getOverseasRegistrationSnapshots = () =>
   api.get('/registrations/overseas/snapshots')
+export const getOverseasSnapshotComparison = (params, signal) =>
+  api.get('/registrations/overseas/snapshots/comparison', { params, signal, paramsSerializer: { indexes: null } })
+export const getOverseasSnapshotComparisonModels = (params, signal) =>
+  api.get('/registrations/overseas/snapshots/comparison/models', { params, signal })
+export const getOverseasRegistrationWorkbook = (snapshotId, params) =>
+  api.get(`/registrations/overseas/snapshots/${snapshotId}/workbook`, { params })
 export const stageOverseasRegistrationSnapshot = (sourceDocumentId) =>
   api.post('/registrations/overseas/snapshots/drafts', { source_document_id: sourceDocumentId })
 export const publishOverseasRegistrationSnapshot = (snapshotId, confirmedBy) =>

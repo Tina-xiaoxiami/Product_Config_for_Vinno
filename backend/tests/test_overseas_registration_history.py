@@ -1,9 +1,11 @@
 import hashlib
+import json
 from dataclasses import replace
 from pathlib import Path
 import sqlite3
 
 import httpx
+import openpyxl
 import pytest
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -23,12 +25,15 @@ from app.services.overseas_registration_history import (
     register_controlled_overseas_tracking_document,
     stage_overseas_registration_snapshot,
 )
+from app.services import overseas_registration_comparison as comparison
 from app.services.overseas_registration_preview import (
     MasterDataMatch,
     OverseasMasterDataMatchPreview,
     OverseasRegistrationPreview,
     OverseasRegistrationRelation,
+    build_overseas_registration_preview,
 )
+from app.services.overseas_series_mappings import save_overseas_series_mapping
 
 
 def _create_database(path: Path, controlled_file: Path) -> None:
@@ -123,6 +128,279 @@ def _matches():
         ),
         summary={},
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("new_address_sheet", ["新地址注册", "新地址注册-进行中"])
+async def test_new_address_scope_is_queryable_alongside_and_separately_from_completed_history(
+    tmp_path, new_address_sheet
+):
+    file = tmp_path / "overseas-fixture.xlsx"
+    workbook = openpyxl.Workbook()
+    workbook.active.title = "已完成注册"
+    workbook.active.append(["国家", "机型", "探头"])
+    workbook.active.append(["泰国", "VINNO 10", "S2-9C"])
+    waiting = workbook.create_sheet("进行中-暂未收到销售反馈")
+    waiting.append(["国家", "机型", "探头"])
+    waiting.append(["泰国", "VINNO 10", "D3-6C"])
+    new_address = workbook.create_sheet(new_address_sheet)
+    for row in [
+        ["国家", "机型", "探头"],
+        ["泰国", "V10 series", "F2-5C"],
+        ["泰国", "X99 Series", "G2-5C"],
+        ["泰国", "P5", "/"],
+        ["泰国", "A1", "不需要注册"],
+        ["泰国", "X1", "G1-4P"],
+    ]:
+        new_address.append(row)
+    workbook.save(file)
+    database_path = tmp_path / "registrations.db"
+    _create_database(database_path, file)
+    save_overseas_series_mapping(database_path, source_name="V10 series", target_models=["VINNO 10"], confirmed_by="reviewer")
+    staged = stage_overseas_registration_snapshot(
+        database_path,
+        preview=build_overseas_registration_preview(file, series_mappings={"v10series": ("VINNO 10",)}),
+        matches=_matches(),
+        source_document_id=1,
+    )
+    with sqlite3.connect(database_path) as connection:
+        connection.execute(
+            "UPDATE data_review_items SET review_status='excluded', updated_by='reviewer' WHERE source_ref=?",
+            (f"{new_address_sheet}!A6:C6",),
+        )
+    assert staged["relation_count"] == 1
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{database_path}")
+    session_factory = async_sessionmaker(engine, expire_on_commit=False)
+    app = FastAPI()
+    app.include_router(registration.router)
+
+    async def database():
+        async with session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = database
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            assert (await client.get("/overseas/countries")).json()["total"] == 0
+            publish_overseas_registration_snapshot(database_path, snapshot_id=staged["snapshot_id"], confirmed_by="owner")
+            countries = (await client.get("/overseas/countries")).json()["items"]
+            assert {item["country_code"]: item["relation_count"] for item in countries} == {"TH": 1, "TH-NEW": 3}
+            result = (await client.get("/overseas/relations", params={"country_code": "TH-NEW", "model_key": "vinno 10"})).json()
+            assert result["total"] == 1
+            item = result["items"][0]
+            assert (item["registration_status"], item["probe_model"], item["data_scope"]) == (
+                "in_progress", "F2-5C", "registration_tracking",
+            )
+            assert item["source_ref"] == f"{new_address_sheet}!A2:C2"
+            assert not item["visible_in_current_config"]
+            options = (await client.get("/overseas/models")).json()
+            assert {option["model_name"] for option in options if option["country_code"] == "TH-NEW"} == {
+                "VINNO 10", "X99 Series", "P5",
+            }
+            comparison_result = (await client.get("/overseas/comparison", params={"left": "TH", "right": "TH-NEW"})).json()
+            rows = {row["probe_model"]: row for row in comparison_result["rows"]}
+            assert rows["S2-9C"]["status"] == "left_only"
+            assert rows["F2-5C"]["status"] == "right_only"
+            assert rows["F2-5C"]["right"]["registration_status"] == "in_progress"
+            assert rows["G2-5C"]["status"] == "scope_only"
+            assert rows[""]["right"]["tracking_scope_status"] == "model_only"
+
+        with sqlite3.connect(database_path) as connection:
+            assert connection.execute("SELECT registration_status FROM overseas_registration_relations").fetchall() == [("completed",)]
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_compare_snapshots_filters_both_versions_without_changing_active_view(tmp_path):
+    def workbook(path, registered_probe, new_address_sheet):
+        book = openpyxl.Workbook()
+        book.active.title = "已完成注册"
+        book.active.append(["国家", "机型", "探头"])
+        book.active.append(["泰国", "V10", registered_probe])
+        new_address = book.create_sheet(new_address_sheet)
+        new_address.append(["国家", "机型", "探头"])
+        new_address.append(["泰国", "V10", "X4-12L"])
+        book.save(path)
+
+    first, second = (tmp_path / "tracking-20260819.xlsx", tmp_path / "tracking-20261211.xlsx")
+    workbook(first, "S2-9C", "新地址注册")
+    workbook(second, "F2-5C", "新地址注册-进行中")
+    database_path = tmp_path / "registrations.db"
+    _create_database(database_path, first)
+    target_document = register_controlled_overseas_tracking_document(
+        database_path, second, controlled_root=tmp_path,
+    )
+    baseline = stage_overseas_registration_snapshot(
+        database_path, preview=build_overseas_registration_preview(first),
+        matches=_matches(), source_document_id=1,
+    )["snapshot_id"]
+    publish_overseas_registration_snapshot(database_path, snapshot_id=baseline, confirmed_by="owner")
+    target = stage_overseas_registration_snapshot(
+        database_path, preview=build_overseas_registration_preview(second),
+        matches=_matches(), source_document_id=target_document["document_id"],
+    )["snapshot_id"]
+    engine = create_async_engine(f"sqlite+aiosqlite:///{database_path}")
+    session_factory = async_sessionmaker(engine, expire_on_commit=False)
+    app = FastAPI()
+    app.include_router(registration.router)
+
+    async def database():
+        async with session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = database
+    url = "/overseas/snapshots/comparison"
+    pair = {"baseline_id": baseline, "target_id": target}
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            options = (await client.get(url + "/models", params=pair)).json()
+            assert {(item["country_code"], item["model_key"]) for item in options} == {("TH", "v10"), ("TH-NEW", "v10")}
+            differences = (await client.get(url, params={**pair, "limit": 1})).json()
+            assert differences["counts"] == {"added": 1, "removed": 1, "unchanged": 1}
+            assert differences["total"] == 2
+            assert [(row["probe_model"], row["change"]) for row in differences["rows"]] == [("F2-5C", "added")]
+            second_page = (await client.get(url, params={**pair, "limit": 1, "skip": 1})).json()
+            assert [(row["probe_model"], row["change"]) for row in second_page["rows"]] == [("S2-9C", "removed")]
+            tracking_query = {**pair, "country_code": "TH-NEW", "model_key": "v10", "change": "unchanged"}
+            tracking = (await client.get(url, params=tracking_query)).json()["rows"][0]
+            assert tracking["baseline_ref"] == "新地址注册!A2:C2"
+            assert tracking["target_ref"] == "新地址注册-进行中!A2:C2"
+            missing_model = (await client.get(url, params={**tracking_query, "model_key": "x1"})).json()
+            assert missing_model["total"] == 0
+            active = (await client.get("/overseas/relations", params={"country_code": "TH"})).json()
+            assert [item["probe_model"] for item in active["items"]] == ["S2-9C"]
+            assert (await client.get(url, params={**pair, "target_id": baseline})).status_code == 422
+            assert (await client.get(url, params={**pair, "target_id": 999})).status_code == 404
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_compare_ce_with_a_country_and_filter_by_registered_model(tmp_path, monkeypatch):
+    controlled_file = tmp_path / "controlled.xls"
+    controlled_file.write_bytes(b"country tracking fixture")
+    database_path = tmp_path / "registrations.db"
+    _create_database(database_path, controlled_file)
+    migrate_overseas_registration_history_schema(database_path)
+    preview = _preview(controlled_file)
+    relevant, unrelated = preview.relations
+    staged = stage_overseas_registration_snapshot(
+        database_path,
+        preview=replace(preview, relations=(
+            relevant, replace(relevant, probe_model="LOCAL", source_ref="Country!D4"),
+            replace(relevant, address_version="new", source_ref="Country!D8"),
+            replace(unrelated, jurisdiction_code="TH"),
+        )),
+        matches=_matches(),
+        source_document_id=1,
+    )
+    publish_overseas_registration_snapshot(database_path, snapshot_id=staged["snapshot_id"], confirmed_by="owner")
+
+    ce_pdf = tmp_path / "reference.pdf"
+    ce_pdf.write_bytes(b"%PDF-1.4 test source")
+    (tmp_path / comparison.CE_INDEX_NAME).write_text(json.dumps({
+        "source_file": ce_pdf.name, "source_sha256": hashlib.sha256(ce_pdf.read_bytes()).hexdigest(),
+        "title": "MDR test", "date": "2026-04-29",
+        "groups": [{"model_pages": {"VINNO V10": 3}, "probe_pages": [2, 3], "probes": ["S2-9C", "CE-ONLY"]}],
+    }), encoding="utf-8")
+    monkeypatch.setattr(comparison, "CE_REFERENCE_DIR", tmp_path)
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{database_path}")
+    session_factory = async_sessionmaker(engine, expire_on_commit=False)
+    app = FastAPI()
+    app.include_router(registration.router)
+
+    async def database():
+        async with session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = database
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            options = (await client.get("/overseas/models", params={"include_ce": True})).json()
+            assert {(item["country_code"], item["comparison_key"]) for item in options} == {
+                ("TH", "v10"), ("TH", "a3"), ("CE", "v10"),
+            }
+            filtered = (await client.get("/overseas/relations", params={
+                "country_code": "TH", "model_key": "v10", "limit": 1, "skip": 1,
+            })).json()
+            assert filtered["total"] == 3
+            assert len(filtered["items"]) == 1 and filtered["items"][0]["model_name"] == "V10"
+            response = await client.get("/overseas/comparison", params={"left": "CE", "right": "TH"})
+            assert response.status_code == 200
+            result = response.json()
+            assert result["left_available"] and result["right_available"]
+            rows = {row["probe_model"]: row for row in result["rows"]}
+            assert {probe: row["status"] for probe, row in rows.items()} == {
+                "A2-5C": "unpaired", "CE-ONLY": "left_only", "LOCAL": "right_only", "S2-9C": "both",
+            }
+            assert rows["S2-9C"]["left"]["ce_page"] == 2
+            assert rows["S2-9C"]["right"]["snapshot_id"] == staged["snapshot_id"]
+            assert rows["S2-9C"]["left"]["source_refs"] == ["机型第 3 页", "探头第 2、3 页"]
+            assert len(rows["S2-9C"]["right"]["source_refs"]) == 2
+            scoped = (await client.get("/overseas/comparison", params={
+                "left": "CE", "right": "TH", "model_key": "v10", "q": "LOCAL",
+            })).json()
+            assert [row["status"] for row in scoped["rows"]] == ["right_only"]
+            assert (await client.get("/overseas/comparison", params={"left": "TH", "right": "TH"})).status_code == 422
+            assert (await client.get("/overseas/ce-reference")).content == ce_pdf.read_bytes()
+            ce_pdf.write_bytes(b"changed version")
+            assert (await client.get("/overseas/ce-reference")).status_code == 409
+            ce_pdf.unlink()
+            (tmp_path / comparison.CE_INDEX_NAME).unlink()
+            missing = (await client.get("/overseas/comparison", params={"left": "CE", "right": "TH"})).json()
+            assert not missing["left_available"]
+            assert {row["status"] for row in missing["rows"]} == {"unpaired"}
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_workbook_preview_opens_the_snapshot_version_at_the_cited_row(tmp_path):
+    source = tmp_path / "overseas-test.xlsx"
+    workbook = openpyxl.Workbook()
+    workbook.active.title = "原表"
+    workbook.active.append(["国家", "型号", "探头"])
+    workbook.active.cell(row=589, column=2, value="Series test")
+    workbook.active.cell(row=589, column=3, value="P-10")
+    workbook.create_sheet("其他资料").append(["说明"])
+    workbook.save(source)
+
+    database_path = tmp_path / "registrations.db"
+    _create_database(database_path, source)
+    migrate_overseas_registration_history_schema(database_path)
+    staged = stage_overseas_registration_snapshot(
+        database_path, preview=_preview(source), matches=_matches(), source_document_id=1,
+    )
+    endpoint = f"/overseas/snapshots/{staged['snapshot_id']}/workbook"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{database_path}")
+    session_factory = async_sessionmaker(engine, expire_on_commit=False)
+    app = FastAPI()
+    app.include_router(registration.router)
+
+    async def database():
+        async with session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = database
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            assert (await client.get(endpoint)).status_code == 404
+            publish_overseas_registration_snapshot(database_path, snapshot_id=staged["snapshot_id"], confirmed_by="owner")
+            response = await client.get(endpoint, params={"sheet": "原表", "row": 589})
+            assert response.status_code == 200, response.text
+            payload = response.json()
+            assert payload["source_sha256"] == hashlib.sha256(source.read_bytes()).hexdigest()
+            first, second = payload["sheets"]
+            assert first["row_start"] > 1 and first["truncated"]
+            assert first["rows"][589 - first["row_start"]] == ["", "Series test", "P-10"]
+            assert second["row_start"] == 1 and second["rows"] == [["说明"]]
+            source.write_bytes(b"wrong version")
+            assert (await client.get(endpoint)).status_code == 409
+    finally:
+        await engine.dispose()
 
 
 def test_history_orm_does_not_take_columns_from_product_registration_links():
