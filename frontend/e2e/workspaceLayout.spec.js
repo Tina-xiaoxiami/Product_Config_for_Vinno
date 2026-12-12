@@ -48,6 +48,55 @@ test('registration groups views by market and opens review without switching mar
   await expect(reviewDrawer).toBeVisible()
 })
 
+test('domestic registration keeps compact search and probe headers visible while scrolling', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 760 })
+  const models = Array.from({ length: 55 }, (_, index) => ({
+    id: index + 1,
+    model_name: `注册测试型号 ${index + 1}`
+  }))
+  const probes = Array.from({ length: 55 }, (_, index) => ({
+    probe_model: `注册测试探头 ${index + 1}`,
+    registration_status: 'registered'
+  }))
+  await page.route(/\/api\/registrations\/models\?/, route => {
+    const query = new URL(route.request().url()).searchParams.get('q') || ''
+    return route.fulfill({ json: { items: models.filter(model => model.model_name.includes(query)) } })
+  })
+  await page.route(/\/api\/registrations\/models\/\d+\/probes$/, route => route.fulfill({ json: { items: probes } }))
+  await page.goto('/registration-manage')
+  await page.getByText('逐型号明细', { exact: true }).click()
+
+  const search = page.getByRole('textbox', { name: '搜索注册型号' })
+  const actions = page.getByRole('button', { name: '新增注册资料包', exact: true })
+  const panel = page.getByRole('region', { name: '逐型号明细' })
+  const modelList = panel.locator('.model-list')
+  const probeTableBody = panel.locator('.probe-table .el-scrollbar__wrap')
+  const header = panel.getByRole('columnheader', { name: '注册探头型号', exact: true })
+  await expect(panel.getByText('注册测试探头 55', { exact: true })).toBeAttached()
+  const searchTop = (await search.boundingBox()).y
+  const headerTop = (await header.boundingBox()).y
+  expect(searchTop).toBeCloseTo((await actions.boundingBox()).y, -1)
+
+  await modelList.evaluate(element => { element.scrollTop = 180 })
+  await probeTableBody.evaluate(element => { element.scrollTop = 180 })
+  await expect.poll(() => modelList.evaluate(element => element.scrollTop)).toBeGreaterThan(0)
+  await expect.poll(() => probeTableBody.evaluate(element => element.scrollTop)).toBeGreaterThan(0)
+  expect((await search.boundingBox()).y).toBe(searchTop)
+  expect((await header.boundingBox()).y).toBe(headerTop)
+
+  await search.fill('注册测试型号 55')
+  await search.press('Enter')
+  await expect(panel.getByRole('heading', { name: '注册测试型号 55', exact: true })).toBeVisible()
+  await expect.poll(() => probeTableBody.evaluate(element => element.scrollTop)).toBe(0)
+
+  await page.setViewportSize({ width: 702, height: 720 })
+  const workspace = page.locator('.workspace-content')
+  await expect.poll(() => workspace.evaluate(element => element.scrollWidth - element.clientWidth)).toBe(0)
+  await workspace.evaluate(element => { element.scrollTop = 180 })
+  await expect.poll(() => workspace.evaluate(element => element.scrollTop)).toBeGreaterThan(0)
+  await expect(search).toBeInViewport()
+})
+
 test('master data navigation groups measurement and keeps edited imports on their page', async ({ page }) => {
   page.setDefaultTimeout(10000)
   await page.goto('/models')

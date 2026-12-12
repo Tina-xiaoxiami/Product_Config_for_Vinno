@@ -1,12 +1,26 @@
 <template>
-  <div class="registration-manage-page">
+  <div
+    class="registration-manage-page"
+    :class="{ 'registration-detail-active': registrationMarket === 'domestic' && domesticView === 'detail' }"
+  >
     <el-tabs v-model="registrationMarket" class="registration-market-tabs">
-      <el-tab-pane label="国内注册" name="domestic">
+      <el-tab-pane label="国内注册" name="domestic" class="domestic-registration-pane">
         <div class="registration-actions">
           <el-radio-group v-model="domesticView" aria-label="国内注册视图">
             <el-radio-button value="summary">差异汇总</el-radio-button>
             <el-radio-button value="detail">逐型号明细</el-radio-button>
           </el-radio-group>
+          <form v-show="domesticView === 'detail'" class="registration-model-search" @submit.prevent="loadModels">
+            <el-input
+              v-model="modelQuery"
+              clearable
+              placeholder="搜索注册型号"
+              aria-label="搜索注册型号"
+              :prefix-icon="Search"
+              @clear="loadModels"
+            />
+            <el-button native-type="submit">查询</el-button>
+          </form>
           <div class="registration-package-actions">
             <el-button type="primary" :icon="Plus" @click="openPackageDialog">新增注册资料包</el-button>
             <el-button @click="historyExpanded = true">查看注册资料版本（{{ packageGroups.length }}）</el-button>
@@ -136,32 +150,22 @@
             </table>
           </div>
         </section>
-        <section v-show="domesticView === 'detail'" class="toolbar">
-          <el-input
-            v-model="modelQuery"
-            clearable
-            placeholder="搜索注册型号"
-            :prefix-icon="Search"
-            @keyup.enter="loadModels"
-            @clear="loadModels"
-          />
-          <el-button type="primary" :icon="Search" @click="loadModels">查询</el-button>
-        </section>
-
-        <section v-show="domesticView === 'detail'" class="content-grid">
+        <section v-show="domesticView === 'detail'" class="content-grid" aria-label="逐型号明细">
           <aside class="model-panel" v-loading="modelLoading">
             <div class="panel-title">注册型号</div>
-            <button
-              v-for="model in models"
-              :key="model.id"
-              type="button"
-              :class="['model-item', { active: selectedModelId === model.id }]"
-              @click="selectModel(model.id)"
-            >
-              <span>{{ model.model_name }}</span>
-              <small v-if="model.channel_count">{{ model.channel_count }} 通道</small>
-            </button>
-            <el-empty v-if="!modelLoading && models.length === 0" description="暂无注册型号" :image-size="56" />
+            <div class="model-list">
+              <button
+                v-for="model in models"
+                :key="model.id"
+                type="button"
+                :class="['model-item', { active: selectedModelId === model.id }]"
+                @click="selectModel(model.id)"
+              >
+                <span>{{ model.model_name }}</span>
+                <small v-if="model.channel_count">{{ model.channel_count }} 通道</small>
+              </button>
+              <el-empty v-if="!modelLoading && models.length === 0" description="暂无注册型号" :image-size="56" />
+            </div>
           </aside>
 
           <main class="probe-panel">
@@ -193,7 +197,9 @@
             </div>
 
             <el-table
+              ref="domesticProbeTable"
               :data="probeRows"
+              height="100%"
               v-loading="probeLoading"
               border
               stripe
@@ -1137,7 +1143,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { formatOverseasRegistrationCountry, isOverseasNewAddress } from '../utils/countryNames.js'
 import { registrationModelOptions } from '../utils/overseasRegistrationModels.js'
 import OverseasRegistrationCompare from '../components/OverseasRegistrationCompare.vue'
@@ -1185,6 +1191,7 @@ const modelQuery = ref('')
 const models = ref([])
 const selectedModelId = ref(null)
 const probeRows = ref([])
+const domesticProbeTable = ref(null)
 const productMappings = ref([])
 const modelLoading = ref(false)
 const probeLoading = ref(false)
@@ -1232,6 +1239,7 @@ const overseasTableMaxHeight = useRegistrationTableViewport({
   region: overseasTableRegion, controls: overseasControls, table: overseasTable,
   page: overseasPage, rows: overseasRows
 })
+watch(probeRows, () => domesticProbeTable.value?.setScrollTop(0), { flush: 'post' })
 let overseasQuerySequence = 0
 const dataReviewLoading = ref(false)
 const dataReviewBatches = ref([])
@@ -2185,6 +2193,8 @@ onMounted(async () => {
 .file-preview-messages { margin: 0 0 12px 120px; color: #52657e; font-size: 12px; }
 .file-preview-messages p { margin: 4px 0; }
 .registration-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.registration-model-search { display: flex; align-items: center; gap: 8px; width: 240px; max-width: 100%; }
+.registration-model-search .el-input { flex: 1; min-width: 0; }
 .registration-package-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .registration-package-actions .el-button + .el-button { margin-left: 0; }
 .registration-source-note { color: #64748b; font-size: 12px; }
@@ -2233,24 +2243,25 @@ onMounted(async () => {
 .all-applicable { color: #15803d; }
 .not-applicable { color: #b91c1c; }
 .not-applicable .probe-hit { padding: 0 4px; border-radius: 4px; background: #fee2e2; font-weight: 700; }
-.toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; margin-bottom: 14px; }
-.content-grid { display: grid; grid-template-columns: 245px minmax(0, 1fr); gap: 14px; align-items: start; }
-.model-panel, .probe-panel { background: #fff; border: 1px solid #e5e7eb; border-radius: 10px; }
-.model-panel { padding: 10px; min-height: 360px; }
+.content-grid { display: grid; grid-template-columns: 245px minmax(0, 1fr); gap: 14px; min-height: 0; }
+.model-panel, .probe-panel { display: flex; flex-direction: column; min-height: 0; background: #fff; border: 1px solid #e5e7eb; border-radius: 10px; }
+.model-panel { padding: 10px; }
+.model-list { min-height: 0; overflow: auto; }
 .panel-title { padding: 4px 8px 10px; color: #475569; font-size: 12px; font-weight: 600; }
 .model-item { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 10px 11px; border: 0; border-radius: 7px; background: transparent; color: #334155; cursor: pointer; text-align: left; }
 .model-item:hover { background: #f8fafc; }
 .model-item.active { background: #eff6ff; color: #1d4ed8; font-weight: 600; }
 .model-item small { color: #94a3b8; font-weight: 400; }
-.probe-panel { padding: 16px; min-height: 360px; }
-.probe-header { display: flex; justify-content: space-between; align-items: flex-start; min-height: 48px; }
+.probe-panel { padding: 16px; }
+.probe-header { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; align-items: flex-start; min-height: 48px; }
+.probe-header, .probe-panel .summary-row { flex: none; }
 .probe-header h3 { margin: 0; color: #1f2937; font-size: 16px; }
 .probe-header p { margin: 5px 0 0; color: #64748b; font-size: 12px; }
 .summary-row { display: flex; flex-wrap: wrap; gap: 18px; margin: 14px 0 12px; padding: 10px 12px; border-radius: 7px; background: #f8fafc; color: #64748b; font-size: 12px; }
 .summary-row strong { margin-left: 4px; color: #1f2937; font-size: 16px; }
 .summary-row .danger strong { color: #b91c1c; }
 .unlinked { color: #b45309; }
-.probe-table { width: 100%; }
+.probe-table { width: 100%; flex: 1; min-height: 0; }
 .overseas-panel { padding: 16px; border: 1px solid #e5e7eb; border-radius: 10px; background: #fff; }
 .overseas-panel :deep(.registration-paged-table) { min-height: var(--registration-table-height); }
 .overseas-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
@@ -2291,6 +2302,24 @@ onMounted(async () => {
 .review-heading h3 { margin: 0 0 5px; color: #1f2937; }
 .review-heading p { margin: 0; color: #64748b; font-size: 13px; }
 .mapping-alert { margin-top: 12px; }
+.registration-detail-active .registration-market-tabs > :deep(.el-tabs__content) { overflow: visible; }
+.registration-detail-active .registration-actions {
+  position: sticky;
+  top: 40px;
+  z-index: 9;
+  padding: 4px 0;
+  background: var(--workspace-background, #eef3f9);
+}
+.model-list { max-height: 180px; }
+.probe-panel { height: clamp(320px, 65vh, 580px); }
+@media (min-width: 851px) and (min-height: 500px) {
+  .registration-detail-active { height: 100%; min-height: 0; grid-template-rows: auto minmax(0, 1fr); }
+  .registration-detail-active .registration-market-tabs > :deep(.el-tabs__content) { min-height: 0; }
+  .registration-detail-active .domestic-registration-pane { display: flex; flex-direction: column; height: 100%; }
+  .content-grid { flex: 1; grid-template-rows: minmax(0, 1fr); }
+  .model-list { max-height: none; }
+  .probe-panel { height: auto; }
+}
 @media (max-width: 455px) {
   .registration-market-tabs > :deep(.el-tabs__header) { grid-column: 1 / -1; }
   .registration-market-tabs > :deep(.el-tabs__content) { grid-row: 3; }
@@ -2303,8 +2332,8 @@ onMounted(async () => {
   }
 }
 @media (max-width: 850px) {
-  .difference-toolbar, .content-grid, .form-grid, .upload-grid, .review-toolbar { grid-template-columns: 1fr; }
+  .difference-toolbar, .form-grid, .upload-grid, .review-toolbar { grid-template-columns: 1fr; }
+  .content-grid { grid-template-columns: minmax(0, 1fr); }
   .difference-actions { flex-wrap: wrap; }
-  .model-panel { min-height: auto; }
 }
 </style>

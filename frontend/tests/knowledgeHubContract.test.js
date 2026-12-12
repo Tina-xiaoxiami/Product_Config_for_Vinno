@@ -107,7 +107,7 @@ test('registration management defaults to an original-table-style difference sum
   const api = read('../src/api/data.js')
 
   assert.match(registrationView, /data-testid="registration-difference-summary"/)
-  assert.match(registrationView, /<el-tab-pane label="国内注册" name="domestic">/)
+  assert.match(registrationView, /<el-tab-pane label="国内注册" name="domestic"(?:\s[^>]*)?>/)
   assert.match(registrationView, /<el-radio-button value="summary">差异汇总<\/el-radio-button>/)
   assert.match(registrationView, /<el-radio-button value="detail">逐型号明细<\/el-radio-button>/)
   assert.match(registrationView, /不适用\/未注册探头/)
