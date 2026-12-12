@@ -8,7 +8,6 @@
       </el-select>
       <el-select v-model="scope.market" clearable size="small" aria-label="详情市场" placeholder="市场" @change="onMarketChange"><el-option label="国内" value="domestic" /><el-option label="海外" value="overseas" /></el-select>
       <el-select v-model="scope.product_model_id" filterable clearable size="small" aria-label="详情完整机型" placeholder="完整机型" :loading="modelsLoading" @change="onModelChange"><el-option v-for="model in scopedModels" :key="model.id" :label="`${model.name} · ${model.series_name}`" :value="model.id" /></el-select>
-      <CompetitorComparisonLink :model="selectedModel" />
       <el-input v-model="scope.software_version" size="small" aria-label="详情软件版本" placeholder="目标软件版本" maxlength="80" @input="workspace.invalidate" />
       <el-select v-model="versionId" filterable clearable size="small" aria-label="详情配置快照" placeholder="已发布配置快照" :loading="versionsLoading" :disabled="!scope.product_model_id" @change="workspace.invalidate"><el-option v-for="version in versions" :key="version.id" :value="version.id" :label="`${version.version_number}${version.version_name ? ' · ' + version.version_name : ''}`" /></el-select>
       <el-button size="small" type="primary" :disabled="!featureId" :loading="state.loading" @click="loadDetail">查看详情</el-button>
@@ -50,7 +49,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import KnowledgeHistoryTrace from './KnowledgeHistoryTrace.vue'
-import CompetitorComparisonLink from './CompetitorComparisonLink.vue'
 import { getKnowledgeFeatures, getKnowledgeFeatureDetail, getVersions } from '../api/data'
 import { createFeatureDetailWorkspace } from '../utils/knowledgeFeatureDetail'
 import { createLatestParameterRequest, parameterFailure } from '../utils/knowledgeParameters'
@@ -63,7 +61,6 @@ const versions = ref([]), versionId = ref(null), versionsLoading = ref(false), v
 const state = reactive({}), workspace = createFeatureDetailWorkspace({ load: getKnowledgeFeatureDetail }, state)
 const catalogRequest = createLatestParameterRequest(), versionsRequest = createLatestParameterRequest()
 const scopedModels = computed(() => props.models.filter(model => !scope.market || model.series_name?.endsWith(scope.market === 'domestic' ? '-China' : '-Oversea')))
-const selectedModel = computed(() => scopedModels.value.find(model => model.id === scope.product_model_id))
 const featureLabel = feature => `${feature.legacy_name} · ${feature.display_cn_name || feature.primary_cn_name || '名称待核'}${feature.primary_en_name ? ' · ' + feature.primary_en_name : ''}${feature.ipns?.length ? ' · ' + feature.ipns.map(item => item.ipn).join(' / ') : ''}`
 const relationLabel = value => ({ primary: '主功能', version_variant: '关联版本', related: '关联功能', parameter: '参数', component: '组合成员' }[value] || value)
 async function allPages(fetchPage) {

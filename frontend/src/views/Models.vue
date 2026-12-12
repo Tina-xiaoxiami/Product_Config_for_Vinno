@@ -26,7 +26,7 @@
           </el-tree>
         </aside>
         <section class="model-results">
-          <div class="model-toolbar"><div class="model-result-heading"><span>{{ currentGroup?.label || '全部型号' }}</span><span class="model-result-count">{{ total }} 个型号</span></div><el-input v-model="search" class="model-search" clearable placeholder="搜索型号 / 描述" aria-label="搜索型号" /><el-checkbox v-model="showDisabled" size="small" @change="loadData">显示已停用</el-checkbox><TableColumnSettings :model-value="columnLayout" :defaults="MODEL_TABLE_COLUMNS" @update:model-value="applyColumnLayout" /></div>
+          <div class="model-toolbar"><div class="model-result-heading"><span>{{ currentGroup?.label || '全部型号' }}</span><span class="model-result-count">{{ total }} 个型号</span></div><CompetitorComparisonLink v-if="currentGroup?.subseries" :subseries="currentGroup.subseries" /><el-input v-model="search" class="model-search" clearable placeholder="搜索型号 / 描述" aria-label="搜索型号" /><el-checkbox v-model="showDisabled" size="small" @change="loadData">显示已停用</el-checkbox><TableColumnSettings :model-value="columnLayout" :defaults="MODEL_TABLE_COLUMNS" @update:model-value="applyColumnLayout" /></div>
       <div class="model-table-area">
       <el-table :key="columnStructureKey" @dragover.prevent="rowDragOver" @drop.prevent="dropModelRow" :row-class-name="({ row }) => String(row.id) === dragOverId ? 'model-drop-target' : ''" @header-dragend="resizeColumn" ref="tableRef" :data="tableData" border stripe v-loading="loading" row-key="id" height="100%" size="small">
         <el-table-column width="36" fixed="left" class-name="model-drag-column">
@@ -49,11 +49,10 @@
             <span v-else>{{ row[column.key] }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="200" fixed="right" class-name="model-actions">
+        <el-table-column label="操作" width="140" fixed="right" class-name="model-actions">
           <template #default="{ row }">
             <el-button size="small" @click="handleEdit(row)">编辑</el-button>
             <el-button size="small" :type="row.is_enabled === false ? 'success' : 'warning'" :loading="changingModelId === row.id" :disabled="changingModelId !== null" @click="handleToggleEnabled(row)">{{ row.is_enabled === false ? '启用' : '停用' }}</el-button>
-            <CompetitorComparisonLink :model="row" />
           </template>
         </el-table-column>
       </el-table>

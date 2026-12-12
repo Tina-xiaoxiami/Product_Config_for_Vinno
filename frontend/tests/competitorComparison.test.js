@@ -3,40 +3,26 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { competitorComparisonUrl } from '../src/utils/competitorComparison.js'
 
-test('comparison uses the backend identity and preserves the selected model', () => {
-  const model = Object.freeze({ id: 10, name: 'VINNO 10 PLUS', comparison_series: 'VINNO 10' })
-  const url = new URL(competitorComparisonUrl(model))
+test('comparison opens the selected shared subseries in the workbench', () => {
+  const url = new URL(competitorComparisonUrl(' V10系-国内 & Plus/#? '))
   assert.equal(url.origin, 'http://127.0.0.1:3007')
   assert.equal(url.pathname, '/comparison')
-  assert.equal(url.searchParams.get('internalModel'), 'VINNO 10')
-  assert.equal(model.name, 'VINNO 10 PLUS')
+  assert.deepEqual([...url.searchParams], [['subseries', 'V10系-国内 & Plus/#?']])
+  assert.equal(url.hash, '')
 })
 
-test('other models retain their actual code and safely encode query characters', () => {
-  for (const name of ['VINNO 5', 'ULTIMUS 8E-RUA', '型号 & Plus/#?']) {
-    const url = new URL(competitorComparisonUrl({ name, comparison_series: ' ' }))
-    assert.equal(url.searchParams.get('internalModel'), name)
-    assert.equal(url.searchParams.size, 1)
-    assert.equal(url.hash, '')
+test('a model row, an empty value, and a missing value do not create comparison destinations', () => {
+  for (const scope of [null, undefined, { name: 'VINNO 10' }, ' ']) {
+    assert.equal(competitorComparisonUrl(scope), '')
   }
 })
 
-test('comparison has no destination without a valid selected model', () => {
-  for (const model of [null, undefined, {}, { name: ' ' }, { name: 123, comparison_series: false }]) {
-    assert.equal(competitorComparisonUrl(model), '')
-  }
-})
-
-test('both entry points reuse the new-tab link with no opener access', () => {
+test('the model toolbar offers comparison only for a selected subseries', () => {
   const read = path => readFileSync(new URL(path, import.meta.url), 'utf8')
   const link = read('../src/components/CompetitorComparisonLink.vue')
-  const models = read('../src/views/Models.vue')
-  const detail = read('../src/components/KnowledgeFeatureDetail.vue')
-  assert.match(link, /v-if="href"/)
   assert.match(link, /target="_blank"/)
   assert.match(link, /rel="noopener noreferrer"/)
-  assert.match(link, /competitorComparisonUrl\(props.model\)/)
-  assert.match(models, /<CompetitorComparisonLink :model="row"/)
-  assert.match(detail, /<CompetitorComparisonLink :model="selectedModel"/)
-  assert.match(detail, /scopedModels.value.find\(model => model.id === scope.product_model_id\)/)
+  assert.match(link, /competitorComparisonUrl\(props.subseries\)/)
+  assert.match(read('../src/views/Models.vue'), /<CompetitorComparisonLink v-if="currentGroup\?\.subseries" :subseries="currentGroup.subseries"/)
+  assert.doesNotMatch(read('../src/components/KnowledgeFeatureDetail.vue'), /CompetitorComparisonLink/)
 })

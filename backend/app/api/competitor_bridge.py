@@ -12,8 +12,17 @@ ORIGIN = 'http://127.0.0.1:3006'
 
 @router.get('/series')
 async def series(name: str = Query(..., min_length=1, max_length=200), db: AsyncSession = Depends(get_db)):
+    return await comparison_scope(db, name)
+
+
+@router.get('/subseries')
+async def subseries(name: str = Query(..., min_length=1, max_length=200), db: AsyncSession = Depends(get_db)):
+    return await comparison_scope(db, name, subseries=True)
+
+
+async def comparison_scope(db: AsyncSession, name: str, *, subseries: bool = False):
     try:
-        return await series_comparison(db, name, ORIGIN)
+        return await series_comparison(db, name, ORIGIN, subseries=subseries)
     except BridgeNotFound as error:
         raise HTTPException(404, str(error)) from error
     except ParameterError as error:
