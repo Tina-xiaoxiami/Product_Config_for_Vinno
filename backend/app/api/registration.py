@@ -34,6 +34,7 @@ from app.schemas.registration import (
     RegistrationArtifactWorkbook,
     RegistrationMasterProbeList,
     RegistrationDifferenceSummary,
+    RegistrationModelCatalog,
     RegistrationModelList,
     RegistrationPackageBase,
     RegistrationPackageEnableUpdate,
@@ -77,6 +78,7 @@ from app.services.registration_package_query import (
 from app.services.registration_query import (
     list_configured_registration_models,
     list_product_registration_probes,
+    list_registration_model_catalog,
     list_registration_model_probes,
     list_registration_models,
 )
@@ -895,17 +897,33 @@ async def registration_models(
     return RegistrationModelList(items=items, total=total, skip=skip, limit=limit)
 
 
+@router.get("/model-catalog", response_model=RegistrationModelCatalog)
+async def registration_model_catalog(
+    country_code: str = Query("CN", pattern="^[A-Z]{2}$"),
+    q: str | None = Query(None, max_length=200),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=200),
+    db: AsyncSession = Depends(get_db),
+):
+    items, total = await list_registration_model_catalog(
+        db, country_code=country_code, query=q, skip=skip, limit=limit
+    )
+    return RegistrationModelCatalog(items=items, total=total, skip=skip, limit=limit)
+
+
 @router.get(
     "/models/{registration_model_id}/probes",
     response_model=RegistrationMasterProbeList,
 )
 async def registration_model_probes(
     registration_model_id: int,
+    include_history: bool = Query(False),
     db: AsyncSession = Depends(get_db),
 ):
     result = await list_registration_model_probes(
         db,
         registration_model_id=registration_model_id,
+        include_history=include_history,
     )
     if result is None:
         raise HTTPException(status_code=404, detail="注册型号不存在")

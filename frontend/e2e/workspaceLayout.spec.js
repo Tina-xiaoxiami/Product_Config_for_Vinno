@@ -51,18 +51,23 @@ test('registration groups views by market and opens review without switching mar
 test('domestic registration keeps compact search and probe headers visible while scrolling', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 760 })
   const models = Array.from({ length: 55 }, (_, index) => ({
-    id: index + 1,
-    model_name: `注册测试型号 ${index + 1}`
+    model_key: `model-${index + 1}`,
+    model_name: `注册测试型号 ${index + 1}`,
+    scopes: [{ registration_model_id: index + 1, package_id: 1, version_id: 1, version_no: 1,
+      status: 'active', is_enabled: true, registration_number: '测试证 1' }]
   }))
+  models[54].scopes.push({ registration_model_id: 56, package_id: 2, version_id: 2, version_no: 1,
+    status: 'active', is_enabled: false, registration_number: '测试证 2' })
   const probes = Array.from({ length: 55 }, (_, index) => ({
     probe_model: `注册测试探头 ${index + 1}`,
     registration_status: 'registered'
   }))
-  await page.route(/\/api\/registrations\/models\?/, route => {
+  await page.route(/\/api\/registrations\/model-catalog\?/, route => {
     const query = new URL(route.request().url()).searchParams.get('q') || ''
     return route.fulfill({ json: { items: models.filter(model => model.model_name.includes(query)) } })
   })
-  await page.route(/\/api\/registrations\/models\/\d+\/probes$/, route => route.fulfill({ json: { items: probes } }))
+  await page.route(/\/api\/registrations\/models\/\d+\/probes(?:\?|$)/, route =>
+    route.fulfill({ json: { items: route.request().url().includes('/56/probes') ? probes.slice(0, -1) : probes } }))
   await page.goto('/registration-manage')
   await page.getByText('逐型号明细', { exact: true }).click()
 
@@ -88,6 +93,14 @@ test('domestic registration keeps compact search and probe headers visible while
   await search.press('Enter')
   await expect(panel.getByRole('heading', { name: '注册测试型号 55', exact: true })).toBeVisible()
   await expect.poll(() => probeTableBody.evaluate(element => element.scrollTop)).toBe(0)
+  await expect(modelList.getByRole('button', { name: /注册测试型号 55/ })).toHaveCount(1)
+
+  await panel.getByRole('button', { name: '对比变更' }).click()
+  const comparison = page.getByRole('dialog', { name: /注册测试型号 55.*注册变更对比/ })
+  await expect(comparison.getByText('跨证范围对比 · 承接关系待确认')).toBeVisible()
+  await expect(comparison.getByText('新增所列探头 1')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(comparison).toBeHidden()
 
   await page.setViewportSize({ width: 702, height: 720 })
   const workspace = page.locator('.workspace-content')

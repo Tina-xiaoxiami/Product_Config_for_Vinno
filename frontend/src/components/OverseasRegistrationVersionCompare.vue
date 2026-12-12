@@ -88,13 +88,17 @@ import { registrationModelOptions, registrationSeriesOptions } from '../utils/ov
 import { loadColumnLayout, saveColumnLayout } from '../utils/tableColumnLayout'
 import { useRegistrationTableViewport } from '../utils/useRegistrationTableViewport'
 
-const props = defineProps({ snapshots: { type: Array, default: () => [] } })
+const props = defineProps({
+  snapshots: { type: Array, default: () => [] },
+  initialCountry: { type: String, default: '' },
+  initialModelKeys: { type: Array, default: () => [] }
+})
 const emit = defineEmits(['open-workbook'])
 const baselineId = ref()
 const targetId = ref()
-const country = ref('')
+const country = ref(props.initialCountry)
 const series = ref('')
-const modelKeys = ref([])
+const modelKeys = ref([...props.initialModelKeys])
 const selectedChange = ref('')
 const page = ref(1)
 const reload = ref(0)
@@ -182,9 +186,6 @@ watch(orderedSnapshots, snapshots => {
 }, { immediate: true })
 
 watch(pair, () => {
-  country.value = ''
-  series.value = ''
-  modelKeys.value = []
   selectedChange.value = ''
   options.value = []
   result.value = null

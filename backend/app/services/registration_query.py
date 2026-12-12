@@ -5,7 +5,7 @@ from __future__ import annotations
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services.registration_rules import evaluate_probe_availability
+from app.services.registration_rules import evaluate_probe_availability, normalize_business_name
 
 
 async def list_configured_registration_models(
@@ -108,11 +108,77 @@ async def list_registration_models(
     return [dict(row._mapping) for row in result], int(total_result.scalar_one())
 
 
+async def list_registration_model_catalog(
+    session: AsyncSession,
+    *,
+    country_code: str,
+    query: str | None,
+    skip: int,
+    limit: int,
+) -> tuple[list[dict], int]:
+    search = normalize_business_name(query).casefold()
+    result = await session.execute(
+        text(
+            """
+            WITH package_models AS (
+                SELECT member_version.package_id, member.normalized_name AS model_key,
+                       MIN(member.model_name) AS model_name
+                FROM registration_package_version_models member
+                JOIN registration_package_versions member_version ON member_version.id = member.version_id
+                JOIN registration_packages member_package ON member_package.id = member_version.package_id
+                WHERE member_package.country_code = :country_code
+                  AND member_version.status IN ('active', 'superseded')
+                  AND (:search = '' OR instr(member.normalized_name, :search) > 0)
+                GROUP BY member_version.package_id, member.normalized_name
+            )
+            SELECT version_model.id AS registration_model_id, package_models.model_key,
+                   COALESCE(version_model.model_name, package_models.model_name) AS model_name,
+                   version_model.channel_count,
+                   package.id AS package_id, package.registration_number,
+                   package.display_name AS package_name, package.is_enabled,
+                   version.id AS version_id, version.version_no, version.status,
+                   version.effective_date, version.published_at,
+                   version.difference_document_id AS source_document_id
+            FROM package_models
+            JOIN registration_package_versions version ON version.package_id = package_models.package_id
+            JOIN registration_packages package ON package.id = version.package_id
+            LEFT JOIN registration_package_version_models version_model
+              ON version_model.version_id = version.id AND version_model.normalized_name = package_models.model_key
+            WHERE version.status IN ('active', 'superseded')
+            ORDER BY CASE
+                       WHEN version.status = 'active' AND package.is_enabled = 1
+                            AND version_model.id IS NOT NULL THEN 0
+                       WHEN version.status = 'active' AND package.is_enabled = 1 THEN 1
+                       WHEN version.status = 'active' THEN 2
+                       ELSE 3
+                     END,
+                     COALESCE(date(version.effective_date), date(version.published_at)) DESC,
+                     version.published_at DESC, version.id DESC, version_model.id, package_models.model_key
+            """
+        ),
+        {"country_code": country_code, "search": search},
+    )
+    models: dict[str, dict] = {}
+    for row in result.mappings():
+        scope = dict(row)
+        key = scope.pop("model_key")
+        name = scope.pop("model_name")
+        if key not in models:
+            models[key] = {"model_key": key, "model_name": name, "scopes": []}
+        models[key]["scopes"].append(scope)
+    return list(models.values())[skip : skip + limit], len(models)
+
+
 async def list_registration_model_probes(
     session: AsyncSession,
     *,
     registration_model_id: int,
+    include_history: bool = False,
 ) -> dict | None:
+    params = {
+        "registration_model_id": registration_model_id,
+        "include_history": int(include_history),
+    }
     model_result = await session.execute(
         text(
             """
@@ -123,12 +189,13 @@ async def list_registration_model_probes(
             FROM registration_package_version_models version_model
             JOIN registration_package_versions package_version
               ON package_version.id = version_model.version_id
-             AND package_version.status = 'active'
+             AND (package_version.status = 'active'
+                  OR (:include_history = 1 AND package_version.status = 'superseded'))
             JOIN registration_packages package ON package.id = package_version.package_id
             WHERE version_model.id = :registration_model_id
             """
         ),
-        {"registration_model_id": registration_model_id},
+        params,
     )
     model = model_result.one_or_none()
     if model is None:
@@ -153,7 +220,8 @@ async def list_registration_model_probes(
               ON probe.id = matrix.version_probe_id
             JOIN registration_package_versions package_version
               ON package_version.id = matrix.version_id
-             AND package_version.status = 'active'
+             AND (package_version.status = 'active'
+                  OR (:include_history = 1 AND package_version.status = 'superseded'))
             LEFT JOIN config_items item
               ON probe.ipn IS NOT NULL
              AND item.ipn = probe.ipn AND item.category = 'Probes'
@@ -171,7 +239,7 @@ async def list_registration_model_probes(
             ORDER BY probe.id
             """
         ),
-        {"registration_model_id": registration_model_id},
+        params,
     )
     items = [dict(row._mapping) for row in result]
     return {

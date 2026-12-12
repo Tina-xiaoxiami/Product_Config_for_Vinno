@@ -156,13 +156,15 @@
             <div class="model-list">
               <button
                 v-for="model in models"
-                :key="model.id"
+                :key="model.model_key"
                 type="button"
-                :class="['model-item', { active: selectedModelId === model.id }]"
-                @click="selectModel(model.id)"
+                :class="['model-item', { active: selectedModelKey === model.model_key }]"
+                :aria-pressed="selectedModelKey === model.model_key"
+                @click="selectModel(model)"
               >
                 <span>{{ model.model_name }}</span>
-                <small v-if="model.channel_count">{{ model.channel_count }} 通道</small>
+                <small v-if="model.scopes.length > 1">{{ model.scopes.length }} 份记录</small>
+                <small v-else-if="model.scopes[0]?.channel_count">{{ model.scopes[0].channel_count }} 通道</small>
               </button>
               <el-empty v-if="!modelLoading && models.length === 0" description="暂无注册型号" :image-size="56" />
             </div>
@@ -175,21 +177,24 @@
                 <p v-if="mappedProductModels.length">
                   对应产品型号：{{ mappedProductModels.join('、') }}
                 </p>
-                <p v-else-if="selectedModelId">尚未关联产品型号</p>
+                <p v-else-if="selectedScope?.status === 'active' && selectedScope.registration_model_id">尚未关联产品型号</p>
               </div>
-              <el-button
-                v-if="selectedModel?.source_document_id"
-                tag="a"
-                :icon="View"
-                :href="getKnowledgeDocumentPreviewUrl(selectedModel.source_document_id)"
-                target="_blank"
-                rel="noopener"
-              >
-                查看注册原文
-              </el-button>
             </div>
 
-            <div v-if="selectedModelId" class="summary-row">
+            <div v-if="selectedScope" class="registration-scope-controls">
+              <el-select v-model="selectedScopeVersionId" filterable aria-label="注册证与版本">
+                <el-option v-for="scope in selectedModel.scopes" :key="scope.version_id"
+                  :label="registrationScopeLabel(scope)" :value="scope.version_id" />
+              </el-select>
+              <el-button @click="scopeComparisonVisible = true" :disabled="selectedModel.scopes.length < 2">对比变更</el-button>
+              <el-button tag="a" :href="getRegistrationCertificateUrl(selectedScope.version_id)"
+                target="_blank" rel="noopener">查看证书</el-button>
+              <el-button v-if="selectedScope.source_document_id" tag="a" :icon="View"
+                :href="getKnowledgeDocumentPreviewUrl(selectedScope.source_document_id)"
+                target="_blank" rel="noopener">查看差异表</el-button>
+            </div>
+            <el-alert v-if="probeError" :title="probeError" type="error" show-icon :closable="false" />
+            <div v-if="selectedScope?.registration_model_id && !probeError && !probeLoading" class="summary-row">
               <span>探头总数 <strong>{{ probeRows.length }}</strong></span>
               <span>已注册 <strong>{{ registeredCount }}</strong></span>
               <span class="danger">未注册 <strong>{{ unregisteredCount }}</strong></span>
@@ -203,7 +208,7 @@
               v-loading="probeLoading"
               border
               stripe
-              empty-text="请选择注册型号"
+              :empty-text="probeEmptyText"
               class="probe-table"
             >
               <el-table-column prop="probe_model" label="注册探头型号" min-width="150" />
@@ -287,6 +292,8 @@
           <OverseasRegistrationVersionCompare
             v-else-if="overseasMode === 'versions'"
             :snapshots="overseasSnapshots"
+            :initial-country="overseasCountryCode"
+            :initial-model-keys="overseasModelKeys"
             @open-workbook="openOverseasWorkbook"
           >
             <template #mode-actions>
@@ -336,6 +343,7 @@
                 <el-button type="primary" :icon="Search" @click="runOverseasQuery">
                   查询
                 </el-button>
+                <el-button v-if="overseasModelKeys.length" @click="overseasMode = 'versions'">对比所选型号</el-button>
               </div>
               <div class="summary-row">
                 <span>查询结果 <strong>{{ overseasTotal }}</strong></span>
@@ -600,6 +608,12 @@
           />
         </section>
     </el-drawer>
+
+    <el-dialog v-model="scopeComparisonVisible" :title="`${selectedModel?.model_name || ''} · 注册变更对比`"
+      width="min(1100px, 94vw)" append-to-body destroy-on-close>
+      <RegistrationScopeComparison v-if="selectedScope && selectedModel.scopes.length > 1"
+        :scopes="selectedModel.scopes" :selected-id="selectedScopeVersionId" />
+    </el-dialog>
 
     <el-dialog v-model="historyExpanded" title="注册资料版本" width="min(900px, 90vw)" append-to-body>
     <section
@@ -1149,6 +1163,8 @@ import { registrationModelOptions } from '../utils/overseasRegistrationModels.js
 import OverseasRegistrationCompare from '../components/OverseasRegistrationCompare.vue'
 import OverseasRegistrationVersionCompare from '../components/OverseasRegistrationVersionCompare.vue'
 import OverseasRegistrationModeActions from '../components/OverseasRegistrationModeActions.vue'
+import RegistrationScopeComparison from '../components/RegistrationScopeComparison.vue'
+import { registrationScopeLabel } from '../utils/registrationScopeComparison'
 import { useRegistrationTableViewport } from '../utils/useRegistrationTableViewport'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Search, UploadFilled, View } from '@element-plus/icons-vue'
@@ -1159,8 +1175,9 @@ import {
   getDataReviewItems,
   getDataReviewIssueSummary,
   batchConfirmDataReviewItems,
+  getRegistrationCertificateUrl,
+  getRegistrationModelCatalog,
   getRegistrationModelProbes,
-  getRegistrationModels,
   getRegistrationDifferenceSummary,
   getRegistrationArtifactSheets,
   getRegistrationPackageMappings,
@@ -1189,12 +1206,16 @@ import {
 const DOMESTIC_COUNTRY_CODE = 'CN'
 const modelQuery = ref('')
 const models = ref([])
-const selectedModelId = ref(null)
+const selectedModelKey = ref('')
+const selectedScopeVersionId = ref(null)
+const scopeComparisonVisible = ref(false)
 const probeRows = ref([])
 const domesticProbeTable = ref(null)
 const productMappings = ref([])
 const modelLoading = ref(false)
+let modelRequest = 0
 const probeLoading = ref(false)
+const probeError = ref('')
 const packageLoading = ref(false)
 const packageGroups = ref([])
 const historyExpanded = ref(false)
@@ -1281,10 +1302,18 @@ const newPackageForm = () => ({
 })
 const packageForm = ref(newPackageForm())
 
-const selectedModel = computed(() => models.value.find(model => model.id === selectedModelId.value))
+const selectedModel = computed(() => models.value.find(model => model.model_key === selectedModelKey.value))
+const selectedScope = computed(() =>
+  selectedModel.value?.scopes.find(scope => scope.version_id === selectedScopeVersionId.value)
+)
+const selectedRegistrationRowId = computed(() => selectedScope.value?.registration_model_id)
 const mappedProductModels = computed(() => productMappings.value
-  .filter(item => item.registration_model_id === selectedModelId.value)
+  .filter(item => item.registration_model_id === selectedRegistrationRowId.value)
   .map(item => item.product_model_name))
+const probeEmptyText = computed(() => {
+  if (!selectedScope.value) return '请选择注册型号'
+  return selectedRegistrationRowId.value ? '暂无该版本的探头记录' : '该版本未列出此型号'
+})
 const registeredCount = computed(() => probeRows.value.filter(row => row.registration_status === 'registered').length)
 const unregisteredCount = computed(() => probeRows.value.filter(row => row.registration_status === 'unregistered').length)
 const linkedConfigCount = computed(() => probeRows.value.filter(row => row.config_item_id).length)
@@ -1917,43 +1946,49 @@ const loadMappings = async () => {
 }
 
 const loadModels = async () => {
+  const request = ++modelRequest
   modelLoading.value = true
   try {
-    const result = await getRegistrationModels({
+    const result = await getRegistrationModelCatalog({
       country_code: DOMESTIC_COUNTRY_CODE,
       q: modelQuery.value || undefined,
       limit: 200
     })
+    if (request !== modelRequest) return
     models.value = result.items || []
-    if (!models.value.some(model => model.id === selectedModelId.value)) {
-      selectedModelId.value = models.value[0]?.id || null
-    }
-    if (selectedModelId.value) await loadProbes()
-    else probeRows.value = []
+    if (!selectedScope.value) selectModel(selectedModel.value || models.value[0])
   } catch {
-    ElMessage.error('注册型号加载失败')
+    if (request === modelRequest) ElMessage.error('注册型号加载失败')
   } finally {
-    modelLoading.value = false
+    if (request === modelRequest) modelLoading.value = false
   }
 }
 
-const loadProbes = async () => {
-  if (!selectedModelId.value) return
+const selectModel = model => {
+  if (selectedScope.value && selectedModelKey.value === model?.model_key) return
+  selectedModelKey.value = model?.model_key || ''
+  selectedScopeVersionId.value = model?.scopes[0]?.version_id ?? null
+}
+
+watch(selectedRegistrationRowId, async (scopeId, _, onCleanup) => {
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  probeRows.value = []
+  probeError.value = ''
+  if (!scopeId) {
+    probeLoading.value = false
+    return
+  }
   probeLoading.value = true
   try {
-    const result = await getRegistrationModelProbes(selectedModelId.value)
-    probeRows.value = result.items || []
+    const result = await getRegistrationModelProbes(scopeId, { includeHistory: true, signal: controller.signal })
+    if (!controller.signal.aborted) probeRows.value = result.items || []
   } catch {
-    ElMessage.error('注册探头加载失败')
+    if (!controller.signal.aborted) probeError.value = '所选证书版本的探头资料加载失败'
   } finally {
-    probeLoading.value = false
+    if (!controller.signal.aborted) probeLoading.value = false
   }
-}
-
-const selectModel = async (modelId) => {
-  selectedModelId.value = modelId
-  await loadProbes()
-}
+})
 
 const loadDifferenceSummary = async () => {
   differenceProbeFilter.value = ''
@@ -2255,6 +2290,9 @@ onMounted(async () => {
 .probe-panel { padding: 16px; }
 .probe-header { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; align-items: flex-start; min-height: 48px; }
 .probe-header, .probe-panel .summary-row { flex: none; }
+.registration-scope-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.registration-scope-controls .el-select { width: 360px; max-width: 100%; }
+.registration-scope-controls .el-button + .el-button { margin-left: 0; }
 .probe-header h3 { margin: 0; color: #1f2937; font-size: 16px; }
 .probe-header p { margin: 5px 0 0; color: #64748b; font-size: 12px; }
 .summary-row { display: flex; flex-wrap: wrap; gap: 18px; margin: 14px 0 12px; padding: 10px 12px; border-radius: 7px; background: #f8fafc; color: #64748b; font-size: 12px; }
