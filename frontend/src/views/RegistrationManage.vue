@@ -1,13 +1,20 @@
 <template>
   <div class="registration-manage-page">
-    <el-tabs v-model="registrationView" class="registration-data-tabs">
-      <div v-if="registrationView === 'summary' || registrationView === 'detail'" class="registration-actions">
-        <el-button type="primary" :icon="Plus" @click="openPackageDialog">新增注册资料包</el-button>
-        <el-button @click="historyExpanded = true">查看注册资料版本（{{ packageGroups.length }}）</el-button>
-        <span class="registration-source-note">注册红线以注册证和注册差异表的受控导入结果为准。</span>
-      </div>
-      <el-tab-pane label="差异汇总" name="summary">
+    <el-tabs v-model="registrationMarket" class="registration-market-tabs">
+      <el-tab-pane label="国内注册" name="domestic">
+        <div class="registration-actions">
+          <el-radio-group v-model="domesticView" aria-label="国内注册视图">
+            <el-radio-button value="summary">差异汇总</el-radio-button>
+            <el-radio-button value="detail">逐型号明细</el-radio-button>
+          </el-radio-group>
+          <div class="registration-package-actions">
+            <el-button type="primary" :icon="Plus" @click="openPackageDialog">新增注册资料包</el-button>
+            <el-button @click="historyExpanded = true">查看注册资料版本（{{ packageGroups.length }}）</el-button>
+          </div>
+          <span class="registration-source-note">注册红线以注册证和注册差异表的受控导入结果为准。</span>
+        </div>
         <section
+          v-show="domesticView === 'summary'"
           data-testid="registration-difference-summary"
           class="difference-panel"
           v-loading="differenceLoading"
@@ -129,13 +136,7 @@
             </table>
           </div>
         </section>
-      </el-tab-pane>
-
-      <el-tab-pane label="逐型号明细" name="detail">
-        <section class="toolbar">
-          <el-select v-model="countryCode" aria-label="注册国家" @change="loadModels">
-            <el-option label="中国 / CN" value="CN" />
-          </el-select>
+        <section v-show="domesticView === 'detail'" class="toolbar">
           <el-input
             v-model="modelQuery"
             clearable
@@ -147,7 +148,7 @@
           <el-button type="primary" :icon="Search" @click="loadModels">查询</el-button>
         </section>
 
-        <section class="content-grid">
+        <section v-show="domesticView === 'detail'" class="content-grid">
           <aside class="model-panel" v-loading="modelLoading">
             <div class="panel-title">注册型号</div>
             <button
@@ -229,7 +230,7 @@
         </section>
       </el-tab-pane>
 
-      <el-tab-pane label="海外注册查询" name="overseas">
+      <el-tab-pane label="海外注册" name="overseas">
         <section
           data-testid="overseas-registration-query"
           class="overseas-panel"
@@ -392,8 +393,18 @@
           </template>
         </section>
       </el-tab-pane>
+    </el-tabs>
 
-      <el-tab-pane label="数据审核与修正" name="review">
+    <div class="registration-review-entry">
+      <el-button @click="reviewCenterVisible = true">待审核</el-button>
+    </div>
+
+    <el-drawer
+      v-model="reviewCenterVisible"
+      title="数据审核与修正"
+      size="min(1120px, 100%)"
+      append-to-body
+    >
         <section
           data-testid="data-review-center"
           class="review-center"
@@ -582,8 +593,7 @@
             @current-change="loadDataReviewItems"
           />
         </section>
-      </el-tab-pane>
-    </el-tabs>
+    </el-drawer>
 
     <el-dialog v-model="historyExpanded" title="注册资料版本" width="min(900px, 90vw)" append-to-body>
     <section
@@ -1170,7 +1180,7 @@ import {
   updateRegistrationPackageMappings
 } from '../api/data'
 
-const countryCode = ref('CN')
+const DOMESTIC_COUNTRY_CODE = 'CN'
 const modelQuery = ref('')
 const models = ref([])
 const selectedModelId = ref(null)
@@ -1181,7 +1191,9 @@ const probeLoading = ref(false)
 const packageLoading = ref(false)
 const packageGroups = ref([])
 const historyExpanded = ref(false)
-const registrationView = ref('summary')
+const registrationMarket = ref('domestic')
+const domesticView = ref('summary')
+const reviewCenterVisible = ref(false)
 const selectedPackageVersionId = ref(null)
 const differenceSummary = ref({ total_models: 0, total_probes: 0, all_applicable_probes: 0, different_probes: 0, models: [] })
 const differenceQuery = ref('')
@@ -1890,7 +1902,7 @@ const saveDataReview = async (reviewStatus) => {
 
 const loadMappings = async () => {
   const result = await getConfiguredRegistrationModels({
-    country_code: countryCode.value,
+    country_code: DOMESTIC_COUNTRY_CODE,
     include_disabled: true
   })
   productMappings.value = result.items || []
@@ -1900,7 +1912,7 @@ const loadModels = async () => {
   modelLoading.value = true
   try {
     const result = await getRegistrationModels({
-      country_code: countryCode.value,
+      country_code: DOMESTIC_COUNTRY_CODE,
       q: modelQuery.value || undefined,
       limit: 200
     })
@@ -1955,7 +1967,7 @@ const loadDifferenceSummary = async () => {
 const loadPackageHistory = async () => {
   packageLoading.value = true
   try {
-    const result = await getRegistrationPackages({ country_code: countryCode.value })
+    const result = await getRegistrationPackages({ country_code: DOMESTIC_COUNTRY_CODE })
     packageGroups.value = await Promise.all((result.items || []).map(async (item) => {
       const history = await getRegistrationPackageVersions(item.id)
       return { ...item, versions: history.items || [] }
@@ -2165,11 +2177,16 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.registration-manage-page { max-width: 1180px; margin: 0 auto; }
+.registration-manage-page { display: grid; grid-template-columns: minmax(0, 1fr) auto; row-gap: 10px; max-width: 1180px; margin: 0 auto; }
+.registration-market-tabs { display: contents; }
+.registration-market-tabs > :deep(.el-tabs__header) { grid-area: 1 / 1; position: sticky; top: 0; z-index: 10; margin: 0; background: var(--workspace-background, #eef3f9); }
+.registration-market-tabs > :deep(.el-tabs__content) { grid-column: 1 / -1; }
+.registration-review-entry { grid-area: 1 / 2; position: sticky; top: 0; z-index: 10; display: flex; align-items: center; padding-inline-start: 12px; border-bottom: 2px solid var(--el-border-color-light); background: var(--workspace-background, #eef3f9); }
 .file-preview-messages { margin: 0 0 12px 120px; color: #52657e; font-size: 12px; }
 .file-preview-messages p { margin: 4px 0; }
 .registration-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
-.registration-actions .el-button + .el-button { margin-left: 0; }
+.registration-package-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.registration-package-actions .el-button + .el-button { margin-left: 0; }
 .registration-source-note { color: #64748b; font-size: 12px; }
 .source-alert { margin-bottom: 14px; }
 .package-history { max-height: 65vh; overflow: auto; padding: 14px 16px; border: 1px solid #dbeafe; border-radius: 10px; background: #f8fbff; }
@@ -2192,7 +2209,6 @@ onMounted(async () => {
 .baseline-note, .change-summary { margin-top: 10px; padding: 9px 11px; border-radius: 7px; background: #f8fafc; color: #475569; font-size: 12px; }
 .change-summary { flex-wrap: wrap; }
 .change-table { margin-top: 10px; }
-.registration-data-tabs :deep(.el-tabs__header) { position: sticky; top: 0; z-index: 10; margin: 0 0 10px; background: var(--workspace-background, #eef3f9); }
 .difference-panel { padding: 16px; border: 1px solid #e5e7eb; border-radius: 10px; background: #fff; }
 .artifact-preview-scroll { max-height: 62vh; overflow: auto; }
 .artifact-preview-table { border-collapse: collapse; color: #334155; font-size: 12px; }
@@ -2217,7 +2233,7 @@ onMounted(async () => {
 .all-applicable { color: #15803d; }
 .not-applicable { color: #b91c1c; }
 .not-applicable .probe-hit { padding: 0 4px; border-radius: 4px; background: #fee2e2; font-weight: 700; }
-.toolbar { display: grid; grid-template-columns: 180px minmax(280px, 1fr) auto; gap: 10px; margin-bottom: 14px; }
+.toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; margin-bottom: 14px; }
 .content-grid { display: grid; grid-template-columns: 245px minmax(0, 1fr); gap: 14px; align-items: start; }
 .model-panel, .probe-panel { background: #fff; border: 1px solid #e5e7eb; border-radius: 10px; }
 .model-panel { padding: 10px; min-height: 360px; }
@@ -2276,7 +2292,7 @@ onMounted(async () => {
 .review-heading p { margin: 0; color: #64748b; font-size: 13px; }
 .mapping-alert { margin-top: 12px; }
 @media (max-width: 850px) {
-  .difference-toolbar, .toolbar, .content-grid, .form-grid, .upload-grid, .review-toolbar { grid-template-columns: 1fr; }
+  .difference-toolbar, .content-grid, .form-grid, .upload-grid, .review-toolbar { grid-template-columns: 1fr; }
   .difference-actions { flex-wrap: wrap; }
   .model-panel { min-height: auto; }
 }

@@ -1,5 +1,46 @@
 import { test, expect } from '@playwright/test'
 
+test('registration groups views by market and opens review without switching markets', async ({ page }) => {
+  await page.goto('/registration-manage')
+  const marketTabs = page.getByRole('tablist')
+  const domestic = marketTabs.getByRole('tab', { name: '国内注册' })
+  const overseas = marketTabs.getByRole('tab', { name: '海外注册' })
+  const summary = page.getByTestId('registration-difference-summary')
+  const detail = page.getByPlaceholder('搜索注册型号', { exact: true })
+  const addPackage = page.getByRole('button', { name: '新增注册资料包', exact: true })
+  const review = page.getByRole('button', { name: '待审核', exact: true })
+
+  await expect(marketTabs.getByRole('tab')).toHaveCount(2)
+  await expect(domestic).toHaveAttribute('aria-selected', 'true')
+  await expect(summary).toBeVisible()
+  await page.getByText('逐型号明细', { exact: true }).click()
+  await expect(detail).toBeVisible()
+  await expect(summary).toBeHidden()
+  await expect(addPackage).toBeVisible()
+  await page.getByRole('button', { name: /查看注册资料版本/ }).click()
+  const history = page.getByRole('dialog', { name: '注册资料版本' })
+  await expect(history).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(history).toBeHidden()
+
+  await overseas.click()
+  await expect(overseas).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByTestId('overseas-registration-query')).toBeVisible()
+  await expect(page.getByLabel('海外注册国家')).toBeVisible()
+  await expect(addPackage).toBeHidden()
+  await review.click()
+  const reviewDrawer = page.getByRole('dialog', { name: '数据审核与修正' })
+  await expect(reviewDrawer.getByTestId('data-review-center')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(reviewDrawer).toBeHidden()
+  await expect(overseas).toHaveAttribute('aria-selected', 'true')
+
+  await domestic.click()
+  await expect(detail).toBeVisible()
+  await page.getByText('差异汇总', { exact: true }).click()
+  await expect(summary).toBeVisible()
+})
+
 test('master data navigation groups measurement and keeps edited imports on their page', async ({ page }) => {
   page.setDefaultTimeout(10000)
   await page.goto('/models')
