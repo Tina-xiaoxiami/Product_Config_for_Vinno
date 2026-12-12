@@ -290,6 +290,10 @@ export const deleteOverseasNameMapping = (params) =>
   api.delete('/registrations/overseas/name-mappings', { params })
 export const getOverseasRegistrationSnapshots = () =>
   api.get('/registrations/overseas/snapshots')
+export const getOverseasSnapshotComparison = (params, signal) =>
+  api.get('/registrations/overseas/snapshots/comparison', { params, signal, paramsSerializer: { indexes: null } })
+export const getOverseasSnapshotComparisonModels = (params, signal) =>
+  api.get('/registrations/overseas/snapshots/comparison/models', { params, signal })
 export const getOverseasRegistrationWorkbook = (snapshotId, params) =>
   api.get(`/registrations/overseas/snapshots/${snapshotId}/workbook`, { params })
 export const stageOverseasRegistrationSnapshot = (sourceDocumentId) =>

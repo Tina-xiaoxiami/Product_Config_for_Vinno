@@ -17,10 +17,10 @@ from app.services.registration_rules import normalize_business_name
 OVERSEAS_SCOPE_PATTERN = r"^[A-Z]{2}(?:-NEW)?$"
 NEW_ADDRESS_SUFFIX = "-NEW"
 
-# All list, filter and comparison queries share the same published source scope.
-# Tracking rows are read from that snapshot's worksheet audit, never written to history.
-ACTIVE_OVERSEAS_SCOPE = """
-WITH active_scope AS (
+# Tracking rows come from the worksheet audit for the same snapshots as the history rows.
+def _overseas_scope(name: str, snapshot_condition: str) -> str:
+    return f"""
+WITH {name} AS (
     SELECT relation.id, relation.country_code, relation.model_name, relation.normalized_model,
            relation.probe_model, relation.normalized_probe, relation.registration_status,
            relation.address_version, relation.source_ref, relation.model_match_status,
@@ -29,7 +29,7 @@ WITH active_scope AS (
            'registration_history' AS data_scope, NULL AS tracking_scope_status
     FROM overseas_registration_relations relation
     JOIN overseas_registration_snapshots snapshot
-      ON snapshot.id = relation.snapshot_id AND snapshot.status = 'active'
+      ON snapshot.id = relation.snapshot_id AND {snapshot_condition}
     UNION ALL
     SELECT -CAST(tracked.key AS INTEGER) - 1, json_extract(tracked.value, '$.country_code'),
            json_extract(tracked.value, '$.model_name'), json_extract(tracked.value, '$.normalized_model'),
@@ -40,28 +40,41 @@ WITH active_scope AS (
            'registration_tracking', json_extract(tracked.value, '$.tracking_scope_status')
     FROM json_each(:new_address_rows) tracked
     JOIN overseas_registration_snapshots snapshot
-      ON snapshot.id = json_extract(tracked.value, '$.snapshot_id') AND snapshot.status = 'active'
+      ON snapshot.id = json_extract(tracked.value, '$.snapshot_id') AND {snapshot_condition}
 )
 """
 
 
-async def new_address_scope_json(session: AsyncSession, scopes: tuple[str, ...] | None = None) -> str:
+_ACTIVE_SNAPSHOT = "snapshot.status = 'active'"
+_SELECTED_SNAPSHOTS = "snapshot.id IN (:baseline_id, :target_id)"
+ACTIVE_OVERSEAS_SCOPE = _overseas_scope("active_scope", _ACTIVE_SNAPSHOT)
+SNAPSHOT_OVERSEAS_SCOPE = _overseas_scope("overseas_scope", _SELECTED_SNAPSHOTS)
+
+
+async def new_address_scope_json(
+    session: AsyncSession,
+    scopes: tuple[str, ...] | None = None,
+    *,
+    snapshot_ids: tuple[int, int] | None = None,
+) -> str:
     if scopes is not None and not any(scope.endswith(NEW_ADDRESS_SUFFIX) for scope in scopes):
         return "[]"
     selected = set(scopes or ())
-    source_rows = (await session.execute(text("""
+    snapshot_condition = _SELECTED_SNAPSHOTS if snapshot_ids else _ACTIVE_SNAPSHOT
+    params: dict[str, object] = {"new_address_sheets": NEW_ADDRESS_WORKSHEETS}
+    if snapshot_ids:
+        params.update(baseline_id=snapshot_ids[0], target_id=snapshot_ids[1])
+    source_rows = (await session.execute(text(f"""
         SELECT item.batch_id, item.source_ref, item.effective_payload_json
         FROM data_review_items item
         JOIN overseas_registration_snapshots snapshot
-          ON snapshot.id = item.batch_id AND snapshot.source_document_id = item.document_id AND snapshot.status = 'active'
+          ON snapshot.id = item.batch_id AND snapshot.source_document_id = item.document_id AND {snapshot_condition}
         WHERE item.data_type = 'overseas_registration_row'
           AND substr(item.source_ref, 1, instr(item.source_ref, '!') - 1) IN :new_address_sheets
           AND (item.review_status <> 'excluded' OR item.updated_by IS NULL)
           AND json_extract(item.effective_payload_json, '$.registration_status') IN ('new_address_scope', 'in_progress')
         ORDER BY item.id
-    """).bindparams(bindparam("new_address_sheets", expanding=True)), {
-        "new_address_sheets": NEW_ADDRESS_WORKSHEETS,
-    })).mappings().all()
+    """).bindparams(bindparam("new_address_sheets", expanding=True)), params)).mappings().all()
     if not source_rows:
         return "[]"
     series = {
@@ -103,7 +116,7 @@ async def new_address_scope_json(session: AsyncSession, scopes: tuple[str, ...] 
         for model, probe, status in entries:
             model_key = normalize_business_name(model).casefold()
             probe_key = normalize_business_name(probe).casefold()
-            key = (scope, model_key, probe_key, status)
+            key = (row["batch_id"], scope, model_key, probe_key, status)
             entry = rows.setdefault(key, {
                 "snapshot_id": row["batch_id"], "country_code": scope,
                 "model_name": model, "normalized_model": model_key,

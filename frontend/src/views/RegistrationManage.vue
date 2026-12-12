@@ -277,6 +277,15 @@
               <OverseasRegistrationModeActions v-model="overseasMode" @name-mappings="openNameMappings" />
             </template>
           </OverseasRegistrationCompare>
+          <OverseasRegistrationVersionCompare
+            v-else-if="overseasMode === 'versions'"
+            :snapshots="overseasSnapshots"
+            @open-workbook="openOverseasWorkbook"
+          >
+            <template #mode-actions>
+              <OverseasRegistrationModeActions v-model="overseasMode" @name-mappings="openNameMappings" />
+            </template>
+          </OverseasRegistrationVersionCompare>
           <template v-else>
             <div ref="overseasControls">
               <div class="overseas-toolbar">
@@ -1122,6 +1131,7 @@ import { computed, nextTick, onMounted, ref } from 'vue'
 import { formatOverseasRegistrationCountry, isOverseasNewAddress } from '../utils/countryNames.js'
 import { registrationModelOptions } from '../utils/overseasRegistrationModels.js'
 import OverseasRegistrationCompare from '../components/OverseasRegistrationCompare.vue'
+import OverseasRegistrationVersionCompare from '../components/OverseasRegistrationVersionCompare.vue'
 import OverseasRegistrationModeActions from '../components/OverseasRegistrationModeActions.vue'
 import { useRegistrationTableViewport } from '../utils/useRegistrationTableViewport'
 import { ElMessage, ElMessageBox } from 'element-plus'

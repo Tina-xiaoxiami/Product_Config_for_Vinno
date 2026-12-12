@@ -96,9 +96,13 @@ from app.services.overseas_registration_history import (
 )
 from app.services.overseas_registration_comparison import (
     OverseasRegistrationComparison,
+    OverseasSnapshotComparison,
     RegistrationModelOption,
+    SnapshotChange,
+    compare_overseas_snapshots,
     compare_overseas_registrations,
     list_overseas_model_options,
+    list_snapshot_comparison_models,
     load_ce_reference,
 )
 from app.services.overseas_registration_tracking import OVERSEAS_SCOPE_PATTERN
@@ -207,6 +211,47 @@ async def overseas_registration_snapshots(db: AsyncSession = Depends(get_db)):
 
     items = await list_overseas_registration_snapshots(db)
     return OverseasRegistrationSnapshotList(items=items, total=len(items))
+
+
+async def _overseas_snapshot_pair(
+    baseline_id: int = Query(gt=0),
+    target_id: int = Query(gt=0),
+    db: AsyncSession = Depends(get_db),
+) -> tuple[int, int]:
+    if baseline_id == target_id:
+        raise HTTPException(status_code=422, detail="请选择两个不同的快照")
+    found = await db.scalars(
+        select(OverseasRegistrationSnapshot.id).where(
+            OverseasRegistrationSnapshot.id.in_((baseline_id, target_id))
+        )
+    )
+    if len(found.all()) != 2:
+        raise HTTPException(status_code=404, detail="选中的海外注册快照不存在")
+    return baseline_id, target_id
+
+
+@router.get("/overseas/snapshots/comparison/models", response_model=list[RegistrationModelOption])
+async def overseas_snapshot_comparison_models(
+    snapshot_ids: tuple[int, int] = Depends(_overseas_snapshot_pair),
+    db: AsyncSession = Depends(get_db),
+):
+    return await list_snapshot_comparison_models(db, snapshot_ids)
+
+
+@router.get("/overseas/snapshots/comparison", response_model=OverseasSnapshotComparison)
+async def overseas_snapshot_comparison(
+    country_code: str | None = Query(None, pattern=OVERSEAS_SCOPE_PATTERN),
+    model_key: list[str] = Query(default=[], max_length=600),
+    change: SnapshotChange | None = None,
+    skip: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=200),
+    snapshot_ids: tuple[int, int] = Depends(_overseas_snapshot_pair),
+    db: AsyncSession = Depends(get_db),
+):
+    return await compare_overseas_snapshots(
+        db, snapshot_ids=snapshot_ids, country_code=country_code,
+        model_keys=model_key, change=change, skip=skip, limit=limit,
+    )
 
 
 @router.get("/overseas/snapshots/{snapshot_id}/workbook", response_model=OverseasRegistrationWorkbook)

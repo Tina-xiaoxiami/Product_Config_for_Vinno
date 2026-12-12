@@ -15,10 +15,13 @@ export function registrationComparisonKey(name) {
 export function registrationComparisonSeriesOptions(rows, definitions, baseCountry, comparisonCountry) {
   if (!comparisonCountry) return []
   const targetModels = rows.filter(row => row.country_code === comparisonCountry)
+  const pairModels = rows.filter(row => row.country_code === baseCountry || row.country_code === comparisonCountry)
+  return registrationSeriesOptions(pairModels, definitions, targetModels)
+}
+
+export function registrationSeriesOptions(rows, definitions, targetModels = rows) {
   const targetKeys = new Set(targetModels.map(row => row.comparison_key))
-  const pairKeys = new Set(rows.filter(row =>
-    row.country_code === baseCountry || row.country_code === comparisonCountry
-  ).map(row => row.comparison_key))
+  const pairKeys = new Set(rows.map(row => row.comparison_key))
   const series = new Map()
 
   for (const definition of definitions) {

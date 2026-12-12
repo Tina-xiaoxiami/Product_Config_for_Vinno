@@ -11,7 +11,11 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.controlled_material_import import CONTROLLED_MATERIALS_ROOT
-from app.services.overseas_registration_tracking import ACTIVE_OVERSEAS_SCOPE, new_address_scope_json
+from app.services.overseas_registration_tracking import (
+    ACTIVE_OVERSEAS_SCOPE,
+    SNAPSHOT_OVERSEAS_SCOPE,
+    new_address_scope_json,
+)
 from app.services.registration_rules import normalize_business_name
 
 
@@ -93,6 +97,101 @@ class OverseasRegistrationComparison(BaseModel):
     right_available: bool
     ce_title: str | None = None
     rows: list[ComparisonRow]
+
+
+SnapshotChange = Literal["added", "removed", "unchanged"]
+
+
+class SnapshotComparisonRow(BaseModel):
+    country_code: str
+    model_key: str
+    model_name: str
+    probe_key: str
+    probe_model: str
+    tracking_scope_status: str | None = None
+    change: SnapshotChange
+    baseline_ref: str | None = None
+    target_ref: str | None = None
+
+
+class OverseasSnapshotComparison(BaseModel):
+    rows: list[SnapshotComparisonRow]
+    counts: dict[SnapshotChange, int]
+    total: int
+
+
+async def list_snapshot_comparison_models(
+    session: AsyncSession, snapshot_ids: tuple[int, int],
+) -> list[RegistrationModelOption]:
+    result = await session.execute(text(SNAPSHOT_OVERSEAS_SCOPE + """
+        SELECT country_code, normalized_model AS model_key, MIN(model_name) AS model_name,
+               MAX(tracking_scope_status) AS tracking_scope_status
+        FROM overseas_scope
+        GROUP BY country_code, normalized_model
+        ORDER BY normalized_model, country_code
+    """), {
+        "baseline_id": snapshot_ids[0],
+        "target_id": snapshot_ids[1],
+        "new_address_rows": await new_address_scope_json(session, snapshot_ids=snapshot_ids),
+    })
+    return [
+        RegistrationModelOption(**row, comparison_key=comparison_model_key(row["model_name"]))
+        for row in result.mappings()
+    ]
+
+
+async def compare_overseas_snapshots(
+    session: AsyncSession,
+    *,
+    snapshot_ids: tuple[int, int],
+    country_code: str | None,
+    model_keys: list[str],
+    change: SnapshotChange | None,
+    skip: int,
+    limit: int,
+) -> OverseasSnapshotComparison:
+    # Align exact normalized combinations across releases, independent of source row or address metadata.
+    comparison = SNAPSHOT_OVERSEAS_SCOPE + """,
+    changes AS (
+        SELECT country_code, normalized_model AS model_key, normalized_probe AS probe_key,
+               COALESCE(MIN(CASE WHEN snapshot_id = :target_id THEN model_name END), MIN(model_name)) AS model_name,
+               COALESCE(MIN(CASE WHEN snapshot_id = :target_id THEN probe_model END), MIN(probe_model)) AS probe_model,
+               tracking_scope_status,
+               MIN(CASE WHEN snapshot_id = :baseline_id THEN NULLIF(source_ref, '') END) AS baseline_ref,
+               MIN(CASE WHEN snapshot_id = :target_id THEN NULLIF(source_ref, '') END) AS target_ref,
+               CASE WHEN COUNT(DISTINCT snapshot_id) = 2 THEN 'unchanged'
+                    WHEN MIN(snapshot_id) = :target_id THEN 'added' ELSE 'removed' END AS change
+        FROM overseas_scope
+        WHERE (:country_code IS NULL OR country_code = :country_code)
+          AND (:model_keys = '[]' OR normalized_model IN (SELECT value FROM json_each(:model_keys)))
+        GROUP BY country_code, normalized_model, normalized_probe, tracking_scope_status
+    )
+    """
+    params = {
+        "baseline_id": snapshot_ids[0],
+        "target_id": snapshot_ids[1],
+        "country_code": country_code,
+        "model_keys": json.dumps(model_keys),
+        "new_address_rows": await new_address_scope_json(
+            session, (country_code,) if country_code else None, snapshot_ids=snapshot_ids,
+        ),
+    }
+    totals = await session.execute(text(comparison + """
+        SELECT change, COUNT(*) AS count FROM changes GROUP BY change
+    """), params)
+    counts: dict[SnapshotChange, int] = {"added": 0, "removed": 0, "unchanged": 0}
+    counts.update(dict(totals.tuples().all()))
+    rows = await session.execute(text(comparison + """
+        SELECT * FROM changes
+        WHERE (:change IS NULL AND change != 'unchanged') OR change = :change
+        ORDER BY country_code, model_key, probe_key, tracking_scope_status
+        LIMIT :limit OFFSET :skip
+    """), {**params, "change": change, "limit": limit, "skip": skip})
+    return OverseasSnapshotComparison(
+        rows=[SnapshotComparisonRow(**row) for row in rows.mappings()],
+        counts=counts,
+        total=counts[change] if change else counts["added"] + counts["removed"],
+    )
 
 
 async def list_overseas_model_options(session: AsyncSession, *, include_ce: bool) -> list[RegistrationModelOption]:
