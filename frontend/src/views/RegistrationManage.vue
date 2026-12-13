@@ -154,18 +154,30 @@
           <aside class="model-panel" v-loading="modelLoading">
             <div class="panel-title">注册型号</div>
             <div class="model-list">
-              <button
-                v-for="model in models"
-                :key="model.model_key"
-                type="button"
-                :class="['model-item', { active: selectedModelKey === model.model_key }]"
-                :aria-pressed="selectedModelKey === model.model_key"
-                @click="selectModel(model)"
-              >
-                <span>{{ model.model_name }}</span>
-                <small v-if="model.scopes.length > 1">{{ model.scopes.length }} 份记录</small>
-                <small v-else-if="model.scopes[0]?.channel_count">{{ model.scopes[0].channel_count }} 通道</small>
-              </button>
+              <div v-for="series in domesticModelSeries" :key="series.key" class="model-series">
+                <button type="button" class="model-series-toggle"
+                  :class="{ 'contains-selection': series.key === selectedSeriesKey }"
+                  :aria-expanded="expandedDomesticSeries.has(series.key)"
+                  :aria-controls="`registration-series-${series.key}`" @click="toggleDomesticSeries(series.key)">
+                  <el-icon aria-hidden="true"><ArrowRight /></el-icon>
+                  <span>{{ series.label }}</span>
+                  <small>{{ series.models.length }} 个型号</small>
+                </button>
+                <div v-show="expandedDomesticSeries.has(series.key)" :id="`registration-series-${series.key}`">
+                  <button
+                    v-for="model in series.models"
+                    :key="model.model_key"
+                    type="button"
+                    :class="['model-item', { active: selectedModelKey === model.model_key }]"
+                    :aria-pressed="selectedModelKey === model.model_key"
+                    @click="selectModel(model)"
+                  >
+                    <span>{{ model.model_name }}</span>
+                    <small v-if="model.scopes.length > 1">{{ model.scopes.length }} 份记录</small>
+                    <small v-else-if="model.scopes[0]?.channel_count">{{ model.scopes[0].channel_count }} 通道</small>
+                  </button>
+                </div>
+              </div>
               <el-empty v-if="!modelLoading && models.length === 0" description="暂无注册型号" :image-size="56" />
             </div>
           </aside>
@@ -1165,9 +1177,10 @@ import OverseasRegistrationVersionCompare from '../components/OverseasRegistrati
 import OverseasRegistrationModeActions from '../components/OverseasRegistrationModeActions.vue'
 import RegistrationScopeComparison from '../components/RegistrationScopeComparison.vue'
 import { registrationScopeLabel } from '../utils/registrationScopeComparison'
+import { groupRegistrationModelsBySeries } from '../utils/registrationModelSeries'
 import { useRegistrationTableViewport } from '../utils/useRegistrationTableViewport'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, Search, UploadFilled, View } from '@element-plus/icons-vue'
+import { ArrowRight, Plus, Search, UploadFilled, View } from '@element-plus/icons-vue'
 import {
   getConfiguredRegistrationModels,
   getKnowledgeDocumentPreviewUrl,
@@ -1205,8 +1218,32 @@ import {
 
 const DOMESTIC_COUNTRY_CODE = 'CN'
 const modelQuery = ref('')
+const appliedModelQuery = ref('')
 const models = ref([])
 const selectedModelKey = ref('')
+const openBrowseSeries = ref(null)
+const closedSearchSeries = ref(new Set())
+const domesticModelSeries = computed(() => groupRegistrationModelsBySeries(models.value))
+const selectedSeriesKey = computed(() => domesticModelSeries.value.find(series =>
+  series.models.some(model => model.model_key === selectedModelKey.value)
+)?.key)
+const expandedDomesticSeries = computed(() => {
+  if (appliedModelQuery.value) {
+    return new Set(domesticModelSeries.value.map(series => series.key).filter(key => !closedSearchSeries.value.has(key)))
+  }
+  return openBrowseSeries.value ?? new Set(selectedSeriesKey.value ? [selectedSeriesKey.value] : [])
+})
+const toggleDomesticSeries = key => {
+  if (appliedModelQuery.value) {
+    if (closedSearchSeries.value.has(key)) closedSearchSeries.value.delete(key)
+    else closedSearchSeries.value.add(key)
+    return
+  }
+  const open = new Set(expandedDomesticSeries.value)
+  if (open.has(key)) open.delete(key)
+  else open.add(key)
+  openBrowseSeries.value = open
+}
 const selectedScopeVersionId = ref(null)
 const scopeComparisonVisible = ref(false)
 const probeRows = ref([])
@@ -1947,16 +1984,20 @@ const loadMappings = async () => {
 
 const loadModels = async () => {
   const request = ++modelRequest
+  const query = modelQuery.value.trim()
   modelLoading.value = true
   try {
     const result = await getRegistrationModelCatalog({
       country_code: DOMESTIC_COUNTRY_CODE,
-      q: modelQuery.value || undefined,
+      q: query || undefined,
       limit: 200
     })
     if (request !== modelRequest) return
     models.value = result.items || []
     if (!selectedScope.value) selectModel(selectedModel.value || models.value[0])
+    if (query !== appliedModelQuery.value) closedSearchSeries.value = new Set()
+    if (!query && appliedModelQuery.value && selectedSeriesKey.value) openBrowseSeries.value?.add(selectedSeriesKey.value)
+    appliedModelQuery.value = query
   } catch {
     if (request === modelRequest) ElMessage.error('注册型号加载失败')
   } finally {
@@ -2283,7 +2324,13 @@ onMounted(async () => {
 .model-panel { padding: 10px; }
 .model-list { min-height: 0; overflow: auto; }
 .panel-title { padding: 4px 8px 10px; color: #475569; font-size: 12px; font-weight: 600; }
-.model-item { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 10px 11px; border: 0; border-radius: 7px; background: transparent; color: #334155; cursor: pointer; text-align: left; }
+.model-series + .model-series { margin-top: 4px; }
+.model-series-toggle { width: 100%; display: flex; align-items: center; gap: 6px; padding: 8px; border: 0; border-radius: 6px; background: #f5f8fc; color: #334155; cursor: pointer; text-align: left; font-weight: 600; }
+.model-series-toggle:hover { background: #eaf2fc; }
+.model-series-toggle.contains-selection { color: #1d4ed8; }
+.model-series-toggle[aria-expanded="true"] .el-icon { transform: rotate(90deg); }
+.model-series-toggle small { margin-left: auto; color: #64748b; font-weight: 400; white-space: nowrap; }
+.model-item { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 8px 8px 24px; border: 0; border-radius: 7px; background: transparent; color: #334155; cursor: pointer; text-align: left; }
 .model-item:hover { background: #f8fafc; }
 .model-item.active { background: #eff6ff; color: #1d4ed8; font-weight: 600; }
 .model-item small { color: #94a3b8; font-weight: 400; }
