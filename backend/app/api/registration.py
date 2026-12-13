@@ -97,6 +97,7 @@ from app.services.overseas_registration_history import (
     stage_overseas_registration_snapshot,
 )
 from app.services.overseas_registration_comparison import (
+    GroupedOverseasSnapshotComparison,
     OverseasRegistrationComparison,
     OverseasSnapshotComparison,
     RegistrationModelOption,
@@ -251,11 +252,12 @@ async def overseas_snapshot_comparison_models(
     return await list_snapshot_comparison_models(db, snapshot_ids)
 
 
-@router.get("/overseas/snapshots/comparison", response_model=OverseasSnapshotComparison)
+@router.get("/overseas/snapshots/comparison", response_model=OverseasSnapshotComparison | GroupedOverseasSnapshotComparison)
 async def overseas_snapshot_comparison(
     country_code: str | None = Query(None, pattern=OVERSEAS_SCOPE_PATTERN),
     model_key: list[str] = Query(default=[], max_length=600),
     change: SnapshotChange | None = None,
+    grouped: bool = Query(False),
     skip: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=200),
     snapshot_ids: tuple[int, int] = Depends(_overseas_snapshot_pair),
@@ -263,7 +265,7 @@ async def overseas_snapshot_comparison(
 ):
     return await compare_overseas_snapshots(
         db, snapshot_ids=snapshot_ids, country_code=country_code,
-        model_keys=model_key, change=change, skip=skip, limit=limit,
+        model_keys=model_key, change=change, skip=skip, limit=limit, grouped=grouped,
     )
 
 

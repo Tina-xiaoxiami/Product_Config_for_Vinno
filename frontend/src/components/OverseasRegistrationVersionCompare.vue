@@ -37,42 +37,83 @@
           @click="selectedChange = selectedChange === change ? '' : change">
           {{ label.text }} {{ result.counts[change] }}
         </el-button>
-        <small>默认显示新增和减少。减少表示对比快照未列出该组合。</small>
+        <span class="group-total">合并后 {{ result.total }} 行</span>
+        <small>变化数量按型号与探头组合统计。减少表示对比快照未列出该组合。</small>
         <el-button v-if="columnLayout.some(column => column.width)" link @click="resetWidths">恢复列宽</el-button>
       </div>
     </div>
     <el-empty v-if="!validPair" description="请选择两个不同的海外注册快照" :image-size="50" />
     <div v-if="result" ref="region" :style="{ '--registration-table-height': `${tableMaxHeight}px` }">
-      <el-table ref="table" :key="layoutRevision" :data="rows" border :row-key="rowKey" :row-class-name="rowClass"
+      <el-table ref="table" :key="layoutRevision" :data="rows" border :row-key="rowKey"
         data-table-id="overseas-snapshot-comparison" max-height="var(--registration-table-height)"
         :empty-text="emptyText" @header-dragend="resizeColumn">
         <el-table-column prop="country_code" label="国家/地区" :width="widths.country_code" min-width="156" fixed="left" show-overflow-tooltip>
-          <template #default="{ row }">{{ countryName(row.country_code) }}</template>
-        </el-table-column>
-        <el-table-column prop="model_name" label="注册型号" :width="widths.model_name" min-width="140" show-overflow-tooltip />
-        <el-table-column prop="probe_model" label="探头型号" :width="widths.probe_model" min-width="130" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.probe_model || '—' }}</template>
-        </el-table-column>
-        <el-table-column prop="change" label="变化" :width="widths.change" min-width="132">
           <template #default="{ row }">
-            <el-tag :type="changes[row.change].type" size="small">{{ changes[row.change].text }}</el-tag>
-            <span v-if="row.country_code.endsWith('-NEW')" class="scope-note">注册中</span>
+            {{ countryName(row.country_code) }}
+            <small v-if="row.country_code.endsWith('-NEW')" class="scope-note">注册中</small>
           </template>
         </el-table-column>
-        <el-table-column prop="source" label="原表" :width="widths.source" min-width="146">
+        <el-table-column prop="model_name" label="注册型号" :width="widths.model_name" min-width="185" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.models.map(model => model.name).join('、') }}</template>
+        </el-table-column>
+        <el-table-column prop="probe_model" label="探头变化" :width="widths.probe_model" min-width="320">
           <template #default="{ row }">
-            <template v-for="side in evidenceSides" :key="side.key">
-              <el-button v-if="row[side.key] && side.snapshot && side.snapshot.status !== 'draft'" link type="primary"
-                :title="row[side.key]" @click="openSource(row[side.key], side.snapshot)">
-                #{{ side.snapshot.id }} 原表
-              </el-button>
-            </template>
+            <div v-for="group in row.probe_groups" :key="[group.change, group.tracking_scope_status].join(':')" class="probe-change">
+              <el-tag :type="changes[group.change].type" size="small">{{ changes[group.change].text }}</el-tag>
+              <small v-if="group.tracking_scope_status">{{ trackingScopeLabel(group.tracking_scope_status) }}</small>
+              <span class="probe-names" :title="probeNames(group)">{{ probeNames(group) }}</span>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column prop="source" label="原表" :width="widths.source" min-width="105">
+          <template #default="{ row }">
+            <el-button link type="primary" @click="openGroupDetails(row)">查看明细</el-button>
           </template>
         </el-table-column>
       </el-table>
       <el-pagination v-if="result.total > pageSize" v-model:current-page="page" aria-label="版本对比分页"
-        :page-size="pageSize" :total="result.total" layout="prev, pager, next, total" class="version-pagination" />
+        :page-size="pageSize" :total="result.total" layout="prev, pager, next" class="version-pagination" />
     </div>
+
+    <el-dialog v-model="detailVisible" :title="`探头变化明细 · ${countryName(detailGroup?.country_code)}`"
+      width="min(800px, 94vw)" append-to-body destroy-on-close>
+      <div v-if="detailGroup" v-loading="detailLoading">
+        <div v-if="detailGroup.models.length > 1" class="detail-controls">
+          <el-select v-model="detailModelKey" filterable aria-label="明细型号" @change="detailPage = 1">
+            <el-option v-for="model in detailGroup.models" :key="model.key" :value="model.key" :label="model.name" />
+          </el-select>
+        </div>
+        <h3 v-else class="detail-model">{{ detailGroup.models[0].name }}</h3>
+        <el-alert v-if="detailError" :title="detailError" type="error" show-icon :closable="false">
+          <el-button link @click="detailRetry++">重试</el-button>
+        </el-alert>
+        <el-table :data="detailResult?.rows || []" border size="small" max-height="min(55vh, 460px)"
+          data-table-id="overseas-snapshot-comparison-detail" empty-text="当前没有可显示的明细">
+          <el-table-column prop="probe_model" label="探头型号" min-width="145" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.probe_model || '原表未列探头' }}</template>
+          </el-table-column>
+          <el-table-column prop="change" label="变化" min-width="125">
+            <template #default="{ row }">
+              <el-tag :type="changes[row.change].type" size="small">{{ changes[row.change].text }}</el-tag>
+              <small v-if="row.tracking_scope_status" class="scope-note">{{ trackingScopeLabel(row.tracking_scope_status) }}</small>
+            </template>
+          </el-table-column>
+          <el-table-column prop="source" label="原表" min-width="200">
+            <template #default="{ row }">
+              <template v-for="side in evidenceSides" :key="side.key">
+                <el-button v-if="row[side.key] && side.snapshot && side.snapshot.status !== 'draft'" link type="primary"
+                  :title="row[side.key]" @click="openSource(row[side.key], side.snapshot)">
+                  #{{ side.snapshot.id }} 原表
+                </el-button>
+              </template>
+            </template>
+          </el-table-column>
+        </el-table>
+        <el-pagination v-if="(detailResult?.total || 0) > pageSize" v-model:current-page="detailPage"
+          aria-label="探头变化明细分页" :page-size="pageSize" :total="detailResult.total"
+          layout="prev, pager, next, total" class="version-pagination" />
+      </div>
+    </el-dialog>
   </section>
 </template>
 
@@ -112,8 +153,16 @@ const controls = ref(null)
 const region = ref(null)
 const table = ref(null)
 const pageSize = 50
+const detailGroup = ref(null)
+const detailVisible = ref(false)
+const detailModelKey = ref('')
+const detailPage = ref(1)
+const detailRetry = ref(0)
+const detailResult = ref(null)
+const detailLoading = ref(false)
+const detailError = ref('')
 const layoutKey = 'overseas-snapshot-comparison-columns'
-const defaultColumns = ['country_code', 'model_name', 'probe_model', 'change', 'source']
+const defaultColumns = ['country_code', 'model_name', 'probe_model', 'source']
   .map(key => ({ key, visible: true }))
 const storage = {
   getItem: key => window.localStorage.getItem(key),
@@ -167,8 +216,15 @@ const emptyText = computed(() => selectedChange.value
   ? `当前范围没有「${changes[selectedChange.value].text}」记录`
   : '当前范围没有新增或减少记录')
 const tableMaxHeight = useRegistrationTableViewport({ region, controls, table, page, rows })
-const rowClass = ({ row }) => `version-change-${row.change}`
-const rowKey = row => JSON.stringify([row.country_code, row.model_key, row.probe_key, row.tracking_scope_status])
+const rowKey = row => JSON.stringify([row.country_code, row.models[0].key])
+const trackingScopeLabel = status => status === 'model_only' ? '仅列型号' : '范围待核对'
+const probeNames = group => group.probes.filter(Boolean).join('、') || '原表未列探头'
+const openGroupDetails = group => {
+  detailGroup.value = group
+  detailModelKey.value = group.models[0].key
+  detailPage.value = 1
+  detailVisible.value = true
+}
 const swapSnapshots = () => {
   [baselineId.value, targetId.value] = [targetId.value, baselineId.value]
 }
@@ -186,6 +242,7 @@ watch(orderedSnapshots, snapshots => {
 }, { immediate: true })
 
 watch(pair, () => {
+  detailVisible.value = false
   selectedChange.value = ''
   options.value = []
   result.value = null
@@ -193,7 +250,27 @@ watch(pair, () => {
 })
 watch(country, () => { series.value = ''; modelKeys.value = [] })
 watch(series, () => { modelKeys.value = [] })
-watch(filters, () => { page.value = 1 })
+watch(filters, () => { page.value = 1; detailVisible.value = false })
+
+watch([detailVisible, detailModelKey, detailPage, detailRetry], async ([visible, model, pageNumber], _, onCleanup) => {
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  detailResult.value = null
+  detailError.value = ''
+  detailLoading.value = Boolean(visible && model && detailGroup.value)
+  if (!detailLoading.value) return
+  try {
+    const response = await getOverseasSnapshotComparison({
+      ...pair.value, change: filters.value.change, country_code: detailGroup.value.country_code, model_key: [model],
+      skip: (pageNumber - 1) * pageSize, limit: pageSize
+    }, controller.signal)
+    if (!controller.signal.aborted) detailResult.value = response
+  } catch {
+    if (!controller.signal.aborted) detailError.value = '探头变化明细加载失败'
+  } finally {
+    if (!controller.signal.aborted) detailLoading.value = false
+  }
+})
 
 watch([pair, reload], async (_, _previous, onCleanup) => {
   const controller = new AbortController()
@@ -221,7 +298,7 @@ watch([pair, filters, page, reload], async (_, _previous, onCleanup) => {
   if (!loading.value) return
   try {
     const response = await getOverseasSnapshotComparison({
-      ...pair.value, ...filters.value, skip: (page.value - 1) * pageSize, limit: pageSize
+      ...pair.value, ...filters.value, grouped: true, skip: (page.value - 1) * pageSize, limit: pageSize
     }, controller.signal)
     if (!controller.signal.aborted) result.value = response
   } catch (failure) {
@@ -239,9 +316,14 @@ watch([pair, filters, page, reload], async (_, _previous, onCleanup) => {
 .version-toolbar .el-select { width: 140px; }
 .version-toolbar .snapshot-select { width: 183px; }
 .version-summary .el-button + .el-button { margin-left: 0; }
-.version-summary small, .scope-note { color: var(--el-text-color-secondary); }
+.version-summary small, .scope-note, .probe-change small { color: var(--el-text-color-secondary); }
+.group-total { font-weight: 600; }
 .scope-note { margin-left: 6px; }
 .version-pagination { justify-content: flex-end; margin-top: 10px; }
-:deep(.version-change-added) { --el-table-tr-bg-color: var(--el-color-success-light-9); }
-:deep(.version-change-removed) { --el-table-tr-bg-color: var(--el-color-danger-light-9); }
+.probe-change { display: flex; align-items: center; gap: 8px; }
+.probe-change + .probe-change { margin-top: 4px; }
+.probe-change small { flex-shrink: 0; white-space: nowrap; }
+.probe-names { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.detail-controls, .detail-model { margin: 0 0 12px; }
+.detail-controls .el-select { width: 240px; max-width: 100%; }
 </style>

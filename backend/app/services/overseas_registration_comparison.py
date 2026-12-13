@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Literal
 
@@ -165,6 +166,64 @@ class OverseasSnapshotComparison(BaseModel):
     total: int
 
 
+class SnapshotComparisonModel(BaseModel):
+    key: str
+    name: str
+
+
+class SnapshotComparisonProbeGroup(BaseModel):
+    change: SnapshotChange
+    tracking_scope_status: str | None = None
+    probes: list[str]
+
+
+class SnapshotComparisonGroup(BaseModel):
+    country_code: str
+    models: list[SnapshotComparisonModel]
+    probe_groups: list[SnapshotComparisonProbeGroup]
+
+
+class GroupedOverseasSnapshotComparison(BaseModel):
+    rows: list[SnapshotComparisonGroup]
+    counts: dict[SnapshotChange, int]
+    total: int
+
+
+def group_snapshot_comparison(
+    rows: Iterable[Mapping], *, change: SnapshotChange | None, skip: int, limit: int,
+) -> GroupedOverseasSnapshotComparison:
+    counts: dict[SnapshotChange, int] = {"added": 0, "removed": 0, "unchanged": 0}
+    visible_changes = {change} if change else {"added", "removed"}
+    models = {}
+    for row in rows:
+        state = row["change"]
+        counts[state] += 1
+        if state not in visible_changes:
+            continue
+        model = models.setdefault((row["country_code"], row["model_key"]), (row["model_name"], {}))
+        model[1][(state, row["tracking_scope_status"] or "", row["probe_key"])] = row["probe_model"]
+
+    groups = {}
+    for (country, model_key), (name, probes) in models.items():
+        signature = tuple(sorted(probes))
+        key = (country, signature)
+        if key not in groups:
+            probe_groups = {}
+            for state, scope, probe_key in signature:
+                probe_groups.setdefault((state, scope), []).append(probes[state, scope, probe_key])
+            groups[key] = SnapshotComparisonGroup(
+                country_code=country, models=[],
+                probe_groups=[
+                    SnapshotComparisonProbeGroup(change=state, tracking_scope_status=scope or None, probes=names)
+                    for (state, scope), names in probe_groups.items()
+                ],
+            )
+        groups[key].models.append(SnapshotComparisonModel(key=model_key, name=name))
+    return GroupedOverseasSnapshotComparison(
+        rows=list(groups.values())[skip : skip + limit], counts=counts, total=len(groups),
+    )
+
+
 async def list_snapshot_comparison_models(
     session: AsyncSession, snapshot_ids: tuple[int, int],
 ) -> list[RegistrationModelOption]:
@@ -194,7 +253,8 @@ async def compare_overseas_snapshots(
     change: SnapshotChange | None,
     skip: int,
     limit: int,
-) -> OverseasSnapshotComparison:
+    grouped: bool = False,
+) -> OverseasSnapshotComparison | GroupedOverseasSnapshotComparison:
     # Align exact normalized combinations across releases, independent of source row or address metadata.
     comparison = SNAPSHOT_OVERSEAS_SCOPE + """,
     changes AS (
@@ -221,6 +281,13 @@ async def compare_overseas_snapshots(
             session, (country_code,) if country_code else None, snapshot_ids=snapshot_ids,
         ),
     }
+    if grouped:
+        result = await session.execute(text(comparison + """
+            SELECT country_code, model_key, model_name, probe_key, probe_model, tracking_scope_status, change
+            FROM changes ORDER BY country_code, model_key, probe_key, tracking_scope_status
+        """), params)
+        return group_snapshot_comparison(result.mappings(), change=change, skip=skip, limit=limit)
+
     totals = await session.execute(text(comparison + """
         SELECT change, COUNT(*) AS count FROM changes GROUP BY change
     """), params)
