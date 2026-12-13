@@ -5,15 +5,16 @@
         <slot name="mode-actions" />
         <el-select v-model="baselineId" class="snapshot-select" filterable
           aria-label="基准快照" placeholder="基准快照">
-          <el-option v-for="snapshot in orderedSnapshots" :key="snapshot.id" :value="snapshot.id"
+          <el-option v-for="snapshot in comparisonSnapshots" :key="snapshot.id" :value="snapshot.id"
             :label="snapshotLabel(snapshot)" :disabled="snapshot.id === targetId" />
         </el-select>
         <el-select v-model="targetId" class="snapshot-select" filterable
           aria-label="对比快照" placeholder="对比快照">
-          <el-option v-for="snapshot in orderedSnapshots" :key="snapshot.id" :value="snapshot.id"
+          <el-option v-for="snapshot in comparisonSnapshots" :key="snapshot.id" :value="snapshot.id"
             :label="snapshotLabel(snapshot)" :disabled="snapshot.id === baselineId" />
         </el-select>
         <el-button v-if="validPair" @click="swapSnapshots">互换</el-button>
+        <el-button @click="historyVisible = true">版本记录</el-button>
         <el-select v-model="series" clearable filterable :disabled="!seriesOptions.length && !series"
           aria-label="版本对比系列" placeholder="全部系列">
           <el-option v-for="option in seriesOptions" :key="option.source_name"
@@ -35,7 +36,9 @@
         <el-button v-if="columnLayout.some(column => column.width)" link @click="resetWidths">恢复列宽</el-button>
       </div>
     </div>
-    <el-empty v-if="!validPair" description="请选择两个不同的海外注册快照" :image-size="50" />
+    <el-empty v-if="!validPair" :description="comparisonSnapshots.length < 2
+      ? '可对比版本不足两份，可在版本记录中查看修订或恢复历史项'
+      : '请选择两个不同的海外注册快照'" :image-size="50" />
     <div v-if="validPair" ref="region" :style="{ '--registration-table-height': `${tableMaxHeight}px` }">
       <el-table ref="table" :key="layoutRevision" :data="rows" border :row-key="rowKey"
         data-table-id="overseas-snapshot-comparison" max-height="var(--registration-table-height)"
@@ -75,6 +78,29 @@
       <el-pagination v-if="result && result.total > pageSize" v-model:current-page="page" aria-label="版本对比分页"
         :page-size="pageSize" :total="result.total" layout="prev, pager, next" class="version-pagination" />
     </div>
+
+    <el-dialog v-model="historyVisible" title="海外注册版本记录" width="min(780px, 94vw)" append-to-body destroy-on-close>
+      <div class="snapshot-history-toolbar">
+        <el-checkbox v-model="showAllSnapshots">在对比下拉中显示修订及草稿</el-checkbox>
+        <small>默认每份原件显示最新已发布快照。隐藏设置仅用于本浏览器。</small>
+      </div>
+      <el-empty v-if="!snapshotGroups.length" description="暂无海外注册版本" :image-size="50" />
+      <div v-else class="snapshot-history">
+        <details v-for="group in snapshotGroups" :key="group.key" class="snapshot-source">
+          <summary>
+            <strong>{{ group.snapshots[0].source_file_name }}</strong>
+            <span>{{ snapshotLabel(group.latestPublished ?? group.snapshots[0]) }} · {{ group.snapshots.length }} 条快照</span>
+          </summary>
+          <div v-for="snapshot in group.snapshots" :key="snapshot.id" class="snapshot-history-row">
+            <span>{{ snapshotLabel(snapshot) }} · {{ snapshot.revision ? `修订 ${snapshot.revision}` : '首次导入' }}</span>
+            <el-button v-if="snapshot.status === 'superseded'" link type="primary"
+              @click="toggleSnapshotVisibility(snapshot.id)">
+              {{ hiddenSnapshotIds.includes(String(snapshot.id)) ? '恢复到对比列表' : '从对比列表隐藏' }}
+            </el-button>
+          </div>
+        </details>
+      </div>
+    </el-dialog>
 
     <el-dialog v-model="detailVisible" :title="`探头变化明细 · ${countryName(detailGroup?.country_code)}`"
       width="min(800px, 94vw)" append-to-body destroy-on-close>
@@ -120,6 +146,7 @@
 
 <script setup>
 import { computed, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
 import ProbeColumnFilter from './ProbeColumnFilter.vue'
 import {
   getOverseasRegistrationSeries,
@@ -128,6 +155,8 @@ import {
 } from '../api/data'
 import { formatOverseasRegistrationCountry as countryName } from '../utils/countryNames'
 import { registrationModelOptions, registrationSeriesOptions } from '../utils/overseasRegistrationModels'
+import { groupOverseasSnapshots, visibleOverseasSnapshots } from '../utils/overseasSnapshotHistory'
+import { loadPersonalList, savePersonalList } from '../utils/modelPersonalLayout'
 import { loadColumnLayout, saveColumnLayout } from '../utils/tableColumnLayout'
 import { useRegistrationTableViewport } from '../utils/useRegistrationTableViewport'
 
@@ -170,6 +199,17 @@ const storage = {
   getItem: key => window.localStorage.getItem(key),
   setItem: (key, value) => window.localStorage.setItem(key, value)
 }
+const historyVisible = ref(false)
+const showAllSnapshots = ref(false)
+const hiddenSnapshotKey = 'overseas-snapshot-comparison-hidden-history-v1'
+const hiddenSnapshotIds = ref(loadPersonalList(storage, hiddenSnapshotKey, ElMessage.warning))
+const toggleSnapshotVisibility = id => {
+  const key = String(id)
+  hiddenSnapshotIds.value = hiddenSnapshotIds.value.includes(key)
+    ? hiddenSnapshotIds.value.filter(value => value !== key)
+    : [...hiddenSnapshotIds.value, key]
+  savePersonalList(storage, hiddenSnapshotKey, hiddenSnapshotIds.value, ElMessage.warning)
+}
 const columnLayout = ref(loadColumnLayout(storage, layoutKey, defaultColumns))
 const layoutRevision = ref(0)
 const widths = computed(() => Object.fromEntries(columnLayout.value.map(column => [column.key, column.width])))
@@ -192,7 +232,10 @@ const changes = {
 const snapshotStatuses = { active: '生效', superseded: '历史', draft: '草稿' }
 const snapshotLabel = snapshot =>
   `#${snapshot.id} · ${snapshot.snapshot_date || '日期未标注'} · ${snapshotStatuses[snapshot.status]}`
-const orderedSnapshots = computed(() => [...props.snapshots].sort((a, b) => b.id - a.id))
+const snapshotGroups = computed(() => groupOverseasSnapshots(props.snapshots))
+const comparisonSnapshots = computed(() =>
+  visibleOverseasSnapshots(snapshotGroups.value, showAllSnapshots.value, hiddenSnapshotIds.value)
+)
 const validPair = computed(() => Boolean(baselineId.value && targetId.value && baselineId.value !== targetId.value))
 const pair = computed(() => ({ baseline_id: baselineId.value, target_id: targetId.value }))
 const countries = computed(() => [...new Set(options.value.map(model => model.country_code))]
@@ -222,8 +265,8 @@ const filters = computed(() => {
 const clearColumnFilters = () => { countryKeys.value = null; modelKeys.value = null }
 const rows = computed(() => result.value?.rows || [])
 const evidenceSides = computed(() => [
-  { key: 'baseline_ref', snapshot: orderedSnapshots.value.find(snapshot => snapshot.id === baselineId.value) },
-  { key: 'target_ref', snapshot: orderedSnapshots.value.find(snapshot => snapshot.id === targetId.value) }
+  { key: 'baseline_ref', snapshot: props.snapshots.find(snapshot => snapshot.id === baselineId.value) },
+  { key: 'target_ref', snapshot: props.snapshots.find(snapshot => snapshot.id === targetId.value) }
 ])
 const emptyText = computed(() => selectedChange.value
   ? `当前范围没有「${changes[selectedChange.value].text}」记录`
@@ -245,13 +288,14 @@ const openSource = (sourceRef, snapshot) => emit('open-workbook', {
   snapshot_id: snapshot.id, source_document_id: snapshot.source_document_id, source_ref: sourceRef
 })
 
-watch(orderedSnapshots, snapshots => {
+watch(comparisonSnapshots, snapshots => {
   const available = new Set(snapshots.map(snapshot => snapshot.id))
   if (available.has(baselineId.value) && available.has(targetId.value)) return
-  const target = snapshots.find(snapshot => snapshot.status === 'active') || snapshots[0]
+  const target = snapshots.find(snapshot => snapshot.status === 'active')
+    ?? snapshots.find(snapshot => snapshot.status === 'superseded') ?? snapshots[0]
   const baseline = snapshots.find(snapshot => snapshot.id < target?.id)
-  targetId.value = baseline ? target.id : snapshots[0]?.id
-  baselineId.value = baseline?.id ?? snapshots[1]?.id
+  targetId.value = target?.id
+  baselineId.value = baseline?.id ?? snapshots.find(snapshot => snapshot.id !== target?.id)?.id
 }, { immediate: true })
 
 watch(pair, () => {
@@ -343,4 +387,11 @@ watch([pair, filters, page, reload], async (_, _previous, onCleanup) => {
 .probe-names { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .detail-controls, .detail-model { margin: 0 0 12px; }
 .detail-controls .el-select { width: 240px; max-width: 100%; }
+.snapshot-history-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-bottom: 12px; }
+.snapshot-history-toolbar small, .snapshot-source summary span { color: var(--el-text-color-secondary); }
+.snapshot-history { max-height: 55vh; overflow: auto; }
+.snapshot-source { border: 1px solid var(--el-border-color); border-radius: 6px; margin-bottom: 8px; }
+.snapshot-source summary { cursor: pointer; padding: 10px; overflow-wrap: anywhere; }
+.snapshot-source summary span { display: block; margin: 5px 0 0 16px; }
+.snapshot-history-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px 10px; padding: 5px 10px 5px 24px; border-top: 1px solid var(--el-border-color-lighter); }
 </style>
