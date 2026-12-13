@@ -1,7 +1,8 @@
 <template>
-  <el-popover :visible="visible" trigger="click" :width="220" placement="bottom-start" teleported @update:visible="requestVisibility">
+  <el-popover :visible="visible" trigger="click" :width="220" placement="bottom-start" teleported
+    role="dialog" :title="'筛选' + label" @update:visible="requestVisibility">
     <template #reference><el-button size="small" text :type="modelValue == null ? 'info' : 'primary'" :icon="Filter"
-      :aria-label="'筛选' + label" :aria-expanded="visible" :title="'筛选' + label" :disabled="disabled" class="column-filter" /></template>
+      :aria-label="'筛选' + label" :title="'筛选' + label" :disabled="disabled" class="column-filter" /></template>
     <el-input v-model="search" placeholder="搜索候选值" size="small" clearable />
     <div class="filter-tools"><el-button link size="small" @click="selectVisible(true)">全选搜索结果</el-button><el-button link size="small" @click="selectVisible(false)">清空搜索结果</el-button></div>
     <el-checkbox-group v-model="draft" class="filter-options"><el-checkbox v-for="value in candidates" :key="value" :value="value" :label="value">{{ displayValue(value) }}</el-checkbox></el-checkbox-group>
