@@ -118,10 +118,16 @@ async def series_comparison(db, name: str, origin: str, *, subseries: bool = Fal
             has_configuration = True
             label = str(item.get('zh_desc') or item.get('en_desc') or item.get('ipn') or field)
             row = grouped.setdefault(field, {'field':field, 'label':label, 'value':'', 'selections':[],
+                                             'nameZh': [], 'nameEn': [],
                                              '_source_names':[], '_category':category})
-            for original_name in (item.get('zh_desc'), item.get('en_desc')):
-                if original_name and original_name not in row['_source_names']:
-                    row['_source_names'].append(original_name)
+            for column, key in (('zh_desc', 'nameZh'), ('en_desc', 'nameEn')):
+                name_value = item.get(column)
+                if isinstance(name_value, str) and name_value.strip():
+                    name_value = name_value.strip()
+                    if name_value not in row[key]:
+                        row[key].append(name_value)
+                    if name_value not in row['_source_names']:
+                        row['_source_names'].append(name_value)
             row['selections'].append(entry)
         if has_configuration:
             included.append({**scope, 'version': metadata['version_number']})

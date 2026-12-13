@@ -12,7 +12,7 @@ async def test_series_union_keeps_optional_and_domestic_provenance(tmp_path, mon
             await db.execute(text("UPDATE product_models SET name='VINNO 10' WHERE id IN (1,3)"))
             await db.execute(text("UPDATE product_models SET name='VINNO 9' WHERE id=2"))
             source = {'models':[{'id':1,'name':'VINNO 10'},{'id':2,'name':'VINNO 9'}], 'items':[
-                {'id':10,'ipn':'1000101','zh_desc':'功能甲','values':{'1':{'selection_config':'X'},'2':{'selection_config':'O'}}},
+                {'id':10,'ipn':'1000101','zh_desc':'功能甲','en_desc':'Feature A','values':{'1':{'selection_config':'X'},'2':{'selection_config':'O'}}},
                 {'id':11,'ipn':'1000102','zh_desc':'仅其他产品','values':{'2':{'selection_config':'X'}}}]}
             await db.execute(text('UPDATE config_versions SET snapshot_data=:s WHERE id=1'),{'s':json.dumps(source)})
             overseas={'models':[{'id':3,'name':'VINNO 10'}],'items':[
@@ -31,6 +31,8 @@ async def test_series_union_keeps_optional_and_domestic_provenance(tmp_path, mon
             rows={r['field']:r for r in result['rows']}
             assert set(rows)=={'ipn:1000101','ipn:1000103'}
             assert rows['ipn:1000101']['value']=='标配 / 选配'
+            assert rows['ipn:1000101']['nameZh'] == ['功能甲']
+            assert rows['ipn:1000101']['nameEn'] == ['Feature A']
             assert 'VINNO 10' in rows['ipn:1000101']['configuration']
             assert rows['ipn:1000101']['selection']=='标配 / 选配'
             assert [s['selection'] for s in rows['ipn:1000101']['selections']]==['X','O']
