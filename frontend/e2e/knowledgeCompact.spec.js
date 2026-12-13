@@ -209,29 +209,26 @@ test('draft question, answer table and original cited rows stay together when ed
 })
 
 
-test('maintenance creates drafts directly and keeps the selected scope for the next question', async ({ page }) => {
+test('maintenance takes scope from each question and does not carry over qualifiers', async ({ page }) => {
   const seriesResponse = await page.request.post('/api/series', { data: { name: 'QA-Maintenance-China' } })
   expect(seriesResponse.ok()).toBe(true)
   const series = await seriesResponse.json()
   const modelResponse = await page.request.post('/api/models', { data: { name: 'QA Maintenance', series_id: series.id } })
   expect(modelResponse.ok()).toBe(true)
   const model = await modelResponse.json()
-  const questions = ['维护验收问题一', '维护验收问题二']
+  const questions = ['QA Maintenance 维护验收问题一', '国内 QA Maintenance 1.2.3 维护验收问题二']
 
   await page.goto('/knowledge?tab=maintenance')
   await expect(page.getByTestId('knowledge-question-input')).toBeHidden()
   await page.getByRole('button', { name: '新增问答' }).click()
   const editor = page.getByRole('dialog', { name: '新增问答' })
-  await editor.getByRole('combobox', { name: '录入市场' }).click()
-  await page.getByRole('option', { name: '国内', exact: true }).click()
-  await editor.getByRole('combobox', { name: '录入完整机型' }).press('ArrowDown')
-  await page.getByRole('option', { name: 'QA Maintenance · QA-Maintenance-China', exact: true }).click()
-  await editor.getByRole('textbox', { name: '录入软件版本' }).fill('1.2.3')
+  await expect(editor.getByRole('combobox')).toHaveCount(0)
   const question = editor.getByRole('textbox', { name: '问题', exact: true })
   const answer = editor.getByRole('textbox', { name: '草稿答案', exact: true })
 
   await question.fill(questions[0])
   await answer.fill('直接键入的答案一')
+  await expect(editor.getByText('国内和海外 · QA Maintenance · 不限版本', { exact: true })).toBeVisible()
   const saved = page.waitForResponse(response => response.url().endsWith('/api/knowledge/questions/draft') && response.request().method() === 'POST')
   await editor.getByRole('button', { name: '保存并继续录入' }).click()
   const response = await saved
@@ -239,14 +236,17 @@ test('maintenance creates drafts directly and keeps the selected scope for the n
   const first = await response.json()
   expect(first.answer).toBeNull()
   expect(first.draft.answer_text).toBe('直接键入的答案一')
-  expect(first.scope).toMatchObject({ market: 'domestic', product_model_id: model.id, software_version: '1.2.3' })
+  expect(first.scope).toMatchObject({ market: null, model_name: 'QA Maintenance', software_version: null, applicability: 'general' })
   await expect(question).toHaveValue('')
   await expect(answer).toHaveValue('')
-  await expect(editor.getByRole('textbox', { name: '录入软件版本' })).toHaveValue('1.2.3')
+  await expect(editor.getByText('国内和海外 · QA Maintenance · 不限版本', { exact: true })).toHaveCount(0)
   await expect(question).toBeFocused()
   await question.fill(questions[1])
   await answer.fill('直接键入的答案二')
+  await expect(editor.getByText('国内 · QA Maintenance · 1.2.3', { exact: true })).toBeVisible()
+  const second = page.waitForResponse(next => next.url().endsWith('/api/knowledge/questions/draft') && next.request().method() === 'POST')
   await editor.getByRole('button', { name: '保存草稿', exact: true }).click()
+  expect((await (await second).json()).scope).toMatchObject({ market: 'domestic', product_model_id: model.id, software_version: '1.2.3' })
   await expect(editor).toBeHidden()
   await expect(page.getByRole('row').filter({ hasText: questions[0] })).toBeVisible()
   await expect(page.getByRole('row').filter({ hasText: questions[1] })).toBeVisible()

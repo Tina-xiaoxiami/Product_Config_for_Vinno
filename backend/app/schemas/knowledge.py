@@ -132,7 +132,12 @@ class KnowledgeDraftAnswerRevision(BaseModel):
 
 class KnowledgeNewDraft(KnowledgeDraftAnswerRevision):
     question_text: str = Field(min_length=2, max_length=500)
-    scope: KnowledgeQueryScope
+    scope: KnowledgeQueryScope | None = None
+    infer_scope: bool = False
+
+
+class KnowledgeDraftScopePreview(BaseModel):
+    question_text: str = Field(min_length=2, max_length=500)
 
 
 class KnowledgeAnswerPublish(BaseModel):

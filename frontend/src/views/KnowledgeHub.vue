@@ -63,6 +63,7 @@
             <span class="qa-question-text">{{ questionDisplayText(qaResult) }}</span>
           </div>
           <p v-if="qaResult.scope && knowledgeScopeLabel(qaResult.scope)" class="qa-scope-note">筛选范围 {{ knowledgeScopeLabel(qaResult.scope) }}</p>
+          <p v-if="qaResult.matched_scope?.applicability === 'general'" class="qa-scope-note">答案适用范围 {{ knowledgeScopeLabel(qaResult.matched_scope) }}</p>
           <template v-if="qaResult.configuration_answers?.length">
             <KnowledgeConfigurationAnswer v-for="(result, index) in qaResult.configuration_answers"
               :key="result.revision_id || index" :result="result" />
@@ -287,20 +288,13 @@
           <el-input ref="answerQuestionInput" v-model="answerForm.question_text" maxlength="500" show-word-limit aria-label="问题" />
           <span v-if="answerForm.display_question_text && answerForm.display_question_text !== answerForm.question_text">{{ questionDisplayText(answerForm) }}</span>
         </el-form-item>
-        <el-form-item v-if="answerForm.manual_entry" label="适用范围" required>
-          <div class="qa-scope-controls">
-            <el-select v-model="answerForm.scope.market" size="small" aria-label="录入市场" placeholder="市场"
-              @change="answerForm.scope.product_model_id = null">
-              <el-option label="国内" value="domestic" />
-              <el-option label="海外" value="overseas" />
-            </el-select>
-            <el-select v-model="answerForm.scope.product_model_id" size="small" aria-label="录入完整机型"
-              placeholder="完整机型" filterable :loading="qaModelsLoading" :disabled="!answerForm.scope.market">
-              <el-option v-for="model in entryModels" :key="model.id" :label="`${model.name} · ${model.series_name}`" :value="model.id" />
-            </el-select>
-            <el-input v-model="answerForm.scope.software_version" size="small" aria-label="录入软件版本"
-              placeholder="软件版本，如 1.14.80" maxlength="80" />
-            <el-button v-if="qaModelsError" size="small" link @click="loadQaModels">重新加载机型</el-button>
+        <el-form-item v-if="answerForm.manual_entry" label="适用范围">
+          <div class="qa-entry-scope" aria-live="polite">
+            <span>需要限定时直接写进问题，例如「国内 VINNO 10 1.14.80 支持某功能吗？」</span>
+            <strong v-if="entryScopeForQuestion">{{ knowledgeScopeLabel(entryScopeForQuestion.scope) }}</strong>
+            <span v-else-if="entryScopeError" class="qa-entry-scope-error">{{ entryScopeError }}</span>
+            <span v-else-if="answerForm.question_text.trim().length >= 2">正在识别适用范围…</span>
+            <span v-else>省略市场、机型或版本，表示该维度不区分。</span>
           </div>
         </el-form-item>
         <el-form-item v-else label="适用范围">
@@ -318,7 +312,7 @@
           </div>
           <KnowledgeAnswerBody v-if="answerPreviewVisible" class="answer-editor-preview" :text="answerForm.answer_text" />
         </el-form-item>
-        <el-form-item v-if="answerForm.scope" label="相似问法 / 曾用问题">
+        <el-form-item v-if="answerForm.scope || answerForm.manual_entry" label="相似问法 / 曾用问题">
           <el-input
             v-model="answerForm.alias_text"
             type="textarea"
@@ -348,7 +342,7 @@
         <el-form-item v-else-if="answerForm.review_status === 'draft' && answerForm.original_citations.length" label="原有引用">
           <KnowledgeDraftCitations :question-id="answerForm.question_id" :version="answerForm.version" :citations="answerForm.original_citations" />
         </el-form-item>
-        <el-form-item v-if="answerForm.scope" label="答案依据">
+        <el-form-item v-if="answerForm.scope || answerForm.manual_entry" label="答案依据">
           <div class="citation-editor">
             <div v-for="(citation, index) in answerForm.citations" :key="index" class="citation-editor-row">
               <el-select v-model="citation.document_id" filterable placeholder="选择原始资料">
@@ -371,8 +365,8 @@
       </el-form>
       <template #footer>
         <el-button :disabled="answerSaving" @click="requestAnswerClose()">取消</el-button>
-        <el-button v-if="answerForm.manual_entry" :disabled="answerSaving" @click="saveAnswer(true)">保存并继续录入</el-button>
-        <el-button :type="answerForm.manual_entry ? 'primary' : 'default'" :loading="answerSaving" @click="saveAnswer()">保存草稿</el-button>
+        <el-button v-if="answerForm.manual_entry" :disabled="answerSaving || !entryScopeForQuestion" @click="saveAnswer(true)">保存并继续录入</el-button>
+        <el-button :type="answerForm.manual_entry ? 'primary' : 'default'" :loading="answerSaving" :disabled="answerForm.manual_entry && !entryScopeForQuestion" @click="saveAnswer()">保存草稿</el-button>
         <el-button v-if="!answerForm.manual_entry" type="primary" :loading="answerSaving"
           :disabled="!answerForm.scope || !answerForm.draft_revision || answerDirty" @click="publishSavedAnswer">发布草稿</el-button>
       </template>
@@ -419,6 +413,7 @@ import { loadColumnLayout, saveColumnLayout, normalizeColumnLayout } from '../ut
 import {
   askKnowledgeQuestion,
   createKnowledgeDraft,
+  previewKnowledgeDraftScope,
   getKnowledgeQuestion,
   getKnowledgeConfigurationIssues,
   getKnowledgeAnswerHistory,
@@ -568,7 +563,25 @@ const answerForm = ref({
   change_note: ''
 })
 
-const entryModels = computed(() => modelsForMarket(answerForm.value.scope?.market))
+const entryScopePreview = ref(null)
+const entryScopeError = ref('')
+const entryScopeForQuestion = computed(() =>
+  entryScopePreview.value?.question === answerForm.value.question_text.trim() ? entryScopePreview.value : null)
+watch(() => answerDialogVisible.value && answerForm.value.manual_entry ? answerForm.value.question_text.trim() : '', (question, _, onCleanup) => {
+  entryScopePreview.value = null
+  entryScopeError.value = ''
+  if (question.length < 2) return
+  let cancelled = false
+  const timer = setTimeout(async () => {
+    try {
+      const scope = await previewKnowledgeDraftScope(question)
+      if (!cancelled) entryScopePreview.value = { question, scope }
+    } catch (error) {
+      if (!cancelled) entryScopeError.value = error?.response?.data?.detail || '范围识别暂不可用，请重试'
+    }
+  }, 250)
+  onCleanup(() => { cancelled = true; clearTimeout(timer) })
+})
 
 const loadDocuments = async () => {
   try {
@@ -757,11 +770,7 @@ const openAnswerDialog = async (question, { manualEntry = false } = {}) => {
   }
 }
 
-const openNewQuestion = (scope = qaScope) => openAnswerDialog({
-  question_text: '',
-  scope: { market: scope.market || '', product_model_id: scope.product_model_id || null,
-    software_version: scope.software_version || '' }
-}, { manualEntry: true })
+const openNewQuestion = () => openAnswerDialog({ question_text: '' }, { manualEntry: true })
 
 const addCitation = () => answerForm.value.citations.push({ document_id: null, source_ref: '', excerpt: '' })
 const removeCitation = (index) => answerForm.value.citations.splice(index, 1)
@@ -821,8 +830,8 @@ const saveAnswer = async (continueEntering = false) => {
     ElMessage.warning('请填写问题、答案和变更说明')
     return
   }
-  const scope = form.question_id ? null : knowledgeScopePayload(form.scope || {})
-  if (!form.question_id && !scope) {
+  const scope = form.question_id || form.manual_entry ? null : knowledgeScopePayload(form.scope || {})
+  if (!form.question_id && !form.manual_entry && !scope) {
     ElMessage.warning('请为新问答选择市场和完整机型，并填写软件版本')
     return
   }
@@ -844,7 +853,8 @@ const saveAnswer = async (continueEntering = false) => {
     }
     const saved = form.question_id
       ? await reviseKnowledgeDraft(form.question_id, payload)
-      : await createKnowledgeDraft({ ...payload, scope: { ...scope, country: form.scope?.country } })
+      : await createKnowledgeDraft({ ...payload, ...(form.manual_entry
+        ? { infer_scope: true } : { scope: { ...scope, country: form.scope?.country } }) })
     if (dialogSession === answerDialogSessionId) {
       form.question_id = saved.id ?? form.question_id
       form.draft_revision = saved.draft.revision
@@ -862,7 +872,7 @@ const saveAnswer = async (continueEntering = false) => {
     await loadQaQuestions()
     if (dialogSession === answerDialogSessionId && form.manual_entry) {
       if (continueEntering) {
-        await openNewQuestion(scope)
+        await openNewQuestion()
         await nextTick()
         focusNewQuestion()
       } else {
@@ -955,6 +965,9 @@ onBeforeUnmount(() => { window.removeEventListener('resize', updateQaTableHeight
 .answer-edit-tools .el-button + .el-button { margin-left:0; }
 .answer-edit-tools span { font-size:12px; color:var(--el-text-color-secondary); }
 .answer-editor-preview { margin-top:8px; padding:8px; border:1px solid var(--el-border-color-light); box-sizing:border-box; }
+.qa-entry-scope { display: grid; gap: 2px; color: var(--el-text-color-secondary); line-height: 1.5; }
+.qa-entry-scope strong { color: var(--el-text-color-primary); }
+.qa-entry-scope-error { color: var(--el-color-danger); }
 .qa-table-toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 10px 0; }
 .qa-table-toolbar > .el-input { max-width: 300px; min-width: 160px; flex: 1; }
 .qa-table-toolbar > .el-button + .el-button { margin-left: 0; }

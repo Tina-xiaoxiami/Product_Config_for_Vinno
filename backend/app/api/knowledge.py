@@ -20,7 +20,7 @@ from app.services.knowledge_answer_review import (
     KnowledgeAnswerReviewError, KnowledgeAnswerReviewConflict,
     KnowledgeAnswerReviewUnavailable, review_answer,
 )
-from app.services.knowledge_scope import KnowledgeScopeError, KnowledgeScopeUnavailable, a_only_question, infer_question_scope, resolve_query_scope
+from app.services.knowledge_scope import KnowledgeScopeError, KnowledgeScopeUnavailable, a_only_question, infer_maintenance_scope, infer_question_scope, resolve_query_scope
 from app.services.knowledge_workbook import (MAX_UPLOAD_BYTES, XLSX_MEDIA_TYPE, KnowledgeWorkbookConflict,
     KnowledgeWorkbookError, apply_workbook, build_workbook, export_workbook, parse_workbook, preview_workbook)
 from app.schemas.knowledge import (
@@ -41,6 +41,7 @@ from app.schemas.knowledge import (
     KnowledgeDocumentArchiveResult,
     KnowledgeDocumentList,
     KnowledgeDraftAnswerRevision,
+    KnowledgeDraftScopePreview,
     KnowledgeDocumentExtractionItem,
     KnowledgeQuestionAsk,
     KnowledgeNewDraft,
@@ -420,6 +421,14 @@ async def update_answer_draft(
     if item is None:
         raise HTTPException(status_code=404, detail="问题不存在")
     return KnowledgeQuestionItem(**item)
+
+
+@router.post("/questions/draft-scope")
+async def preview_question_scope(data: KnowledgeDraftScopePreview, db: AsyncSession = Depends(get_db)):
+    try:
+        return await infer_maintenance_scope(db, data.question_text)
+    except KnowledgeScopeError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.post("/questions/draft", response_model=KnowledgeQuestionItem)
