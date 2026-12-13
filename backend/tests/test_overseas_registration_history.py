@@ -277,6 +277,17 @@ async def test_compare_snapshots_filters_both_versions_without_changing_active_v
             tracking = (await client.get(url, params=tracking_query)).json()["rows"][0]
             assert tracking["baseline_ref"] == "新地址注册!A2:C2"
             assert tracking["target_ref"] == "新地址注册-进行中!A2:C2"
+            multi_market = (await client.get(url, params={
+                **pair, "country_key": ["US", "TH-NEW"], "model_key": ["v10", "x1"],
+                "grouped": True, "change": "unchanged",
+            })).json()
+            assert multi_market["total"] == 1
+            assert multi_market["rows"][0]["country_code"] == "TH-NEW"
+            assert multi_market["rows"][0]["models"] == [{"key": "v10", "name": "V10"}]
+            disjoint = (await client.get(url, params={
+                **pair, "country_code": "TH", "country_key": ["US", "TH-NEW"], "grouped": True,
+            })).json()
+            assert disjoint["total"] == 0
             missing_model = (await client.get(url, params={**tracking_query, "model_key": "x1"})).json()
             assert missing_model["total"] == 0
             active = (await client.get("/overseas/relations", params={"country_code": "TH"})).json()

@@ -14,18 +14,10 @@
             :label="snapshotLabel(snapshot)" :disabled="snapshot.id === baselineId" />
         </el-select>
         <el-button v-if="validPair" @click="swapSnapshots">互换</el-button>
-        <el-select v-model="country" clearable filterable :disabled="!options.length"
-          aria-label="版本对比国家或地区" placeholder="全部国家/地区">
-          <el-option v-for="code in countries" :key="code" :value="code" :label="countryName(code)" />
-        </el-select>
-        <el-select v-model="series" clearable filterable :disabled="!seriesOptions.length"
+        <el-select v-model="series" clearable filterable :disabled="!seriesOptions.length && !series"
           aria-label="版本对比系列" placeholder="全部系列">
           <el-option v-for="option in seriesOptions" :key="option.source_name"
             :value="option.source_name" :label="option.source_name" />
-        </el-select>
-        <el-select v-model="modelKeys" multiple clearable filterable collapse-tags collapse-tags-tooltip
-          :disabled="!modelOptions.length" aria-label="版本对比型号" placeholder="全部型号">
-          <el-option v-for="option in modelOptions" :key="option.key" :value="option.key" :label="option.name" />
         </el-select>
       </div>
       <el-alert v-if="error || optionsError" :title="error || optionsError" type="error" show-icon :closable="false">
@@ -39,21 +31,30 @@
         </el-button>
         <span class="group-total">合并后 {{ result.total }} 行</span>
         <small>变化数量按型号与探头组合统计。减少表示对比快照未列出该组合。</small>
+        <el-button v-if="countryKeys !== null || modelKeys !== null" link @click="clearColumnFilters">清除表头筛选</el-button>
         <el-button v-if="columnLayout.some(column => column.width)" link @click="resetWidths">恢复列宽</el-button>
       </div>
     </div>
     <el-empty v-if="!validPair" description="请选择两个不同的海外注册快照" :image-size="50" />
-    <div v-if="result" ref="region" :style="{ '--registration-table-height': `${tableMaxHeight}px` }">
+    <div v-if="validPair" ref="region" :style="{ '--registration-table-height': `${tableMaxHeight}px` }">
       <el-table ref="table" :key="layoutRevision" :data="rows" border :row-key="rowKey"
         data-table-id="overseas-snapshot-comparison" max-height="var(--registration-table-height)"
         :empty-text="emptyText" @header-dragend="resizeColumn">
         <el-table-column prop="country_code" label="国家/地区" :width="widths.country_code" min-width="156" fixed="left" show-overflow-tooltip>
+          <template #header>
+            <span class="version-column-heading">国家/地区<ProbeColumnFilter label="国家/地区"
+              v-model="countryKeys" :values="countries" :format-value="countryName" :disabled="!countries.length" /></span>
+          </template>
           <template #default="{ row }">
             {{ countryName(row.country_code) }}
             <small v-if="row.country_code.endsWith('-NEW')" class="scope-note">注册中</small>
           </template>
         </el-table-column>
         <el-table-column prop="model_name" label="注册型号" :width="widths.model_name" min-width="185" show-overflow-tooltip>
+          <template #header>
+            <span class="version-column-heading">注册型号<ProbeColumnFilter label="注册型号"
+              v-model="modelKeys" :values="modelFilterValues" :format-value="modelFilterName" :disabled="!modelFilterValues.length" /></span>
+          </template>
           <template #default="{ row }">{{ row.models.map(model => model.name).join('、') }}</template>
         </el-table-column>
         <el-table-column prop="probe_model" label="探头变化" :width="widths.probe_model" min-width="320">
@@ -71,7 +72,7 @@
           </template>
         </el-table-column>
       </el-table>
-      <el-pagination v-if="result.total > pageSize" v-model:current-page="page" aria-label="版本对比分页"
+      <el-pagination v-if="result && result.total > pageSize" v-model:current-page="page" aria-label="版本对比分页"
         :page-size="pageSize" :total="result.total" layout="prev, pager, next" class="version-pagination" />
     </div>
 
@@ -119,6 +120,7 @@
 
 <script setup>
 import { computed, ref, watch } from 'vue'
+import ProbeColumnFilter from './ProbeColumnFilter.vue'
 import {
   getOverseasRegistrationSeries,
   getOverseasSnapshotComparison,
@@ -137,9 +139,9 @@ const props = defineProps({
 const emit = defineEmits(['open-workbook'])
 const baselineId = ref()
 const targetId = ref()
-const country = ref(props.initialCountry)
+const countryKeys = ref(props.initialCountry ? [props.initialCountry] : null)
 const series = ref('')
-const modelKeys = ref([...props.initialModelKeys])
+const modelKeys = ref(props.initialModelKeys.length ? [...props.initialModelKeys] : null)
 const selectedChange = ref('')
 const page = ref(1)
 const reload = ref(0)
@@ -195,18 +197,29 @@ const validPair = computed(() => Boolean(baselineId.value && targetId.value && b
 const pair = computed(() => ({ baseline_id: baselineId.value, target_id: targetId.value }))
 const countries = computed(() => [...new Set(options.value.map(model => model.country_code))]
   .sort((left, right) => countryName(left).localeCompare(countryName(right), 'zh-CN')))
-const countryModels = computed(() => options.value.filter(model => !country.value || model.country_code === country.value))
+const countryModels = computed(() => options.value.filter(model =>
+  countryKeys.value == null || countryKeys.value.includes(model.country_code)
+))
+const modelFilterOptions = computed(() => registrationModelOptions(options.value, countries.value))
+const modelFilterValues = computed(() => modelFilterOptions.value.map(model => model.key))
+const modelFilterNames = computed(() => new Map(modelFilterOptions.value.map(model => [model.key, model.name])))
+const modelFilterName = key => modelFilterNames.value.get(key) ?? key
 const seriesOptions = computed(() => registrationSeriesOptions(countryModels.value, definitions.value))
 const seriesKeys = computed(() => seriesOptions.value.find(option => option.source_name === series.value)?.keys)
-const seriesModels = computed(() => seriesKeys.value
-  ? countryModels.value.filter(model => seriesKeys.value.has(model.comparison_key))
-  : countryModels.value)
-const modelOptions = computed(() => registrationModelOptions(seriesModels.value, countries.value))
-const filters = computed(() => ({
-  country_code: country.value || undefined,
-  model_key: modelKeys.value.length ? modelKeys.value : series.value ? modelOptions.value.map(model => model.key) : [],
-  change: selectedChange.value || undefined
-}))
+const filters = computed(() => {
+  const seriesModels = series.value
+    ? new Set(countryModels.value.filter(model => seriesKeys.value?.has(model.comparison_key)).map(model => model.model_key))
+    : null
+  const models = seriesModels
+    ? (modelKeys.value ?? [...seriesModels]).filter(key => seriesModels.has(key))
+    : modelKeys.value
+  return {
+    country_key: countryKeys.value ?? undefined,
+    model_key: models ?? undefined,
+    change: selectedChange.value || undefined
+  }
+})
+const clearColumnFilters = () => { countryKeys.value = null; modelKeys.value = null }
 const rows = computed(() => result.value?.rows || [])
 const evidenceSides = computed(() => [
   { key: 'baseline_ref', snapshot: orderedSnapshots.value.find(snapshot => snapshot.id === baselineId.value) },
@@ -248,8 +261,6 @@ watch(pair, () => {
   result.value = null
   page.value = 1
 })
-watch(country, () => { series.value = ''; modelKeys.value = [] })
-watch(series, () => { modelKeys.value = [] })
 watch(filters, () => { page.value = 1; detailVisible.value = false })
 
 watch([detailVisible, detailModelKey, detailPage, detailRetry], async ([visible, model, pageNumber], _, onCleanup) => {
@@ -296,6 +307,11 @@ watch([pair, filters, page, reload], async (_, _previous, onCleanup) => {
   error.value = ''
   loading.value = validPair.value
   if (!loading.value) return
+  if (filters.value.country_key?.length === 0 || filters.value.model_key?.length === 0) {
+    result.value = { rows: [], counts: { added: 0, removed: 0, unchanged: 0 }, total: 0 }
+    loading.value = false
+    return
+  }
   try {
     const response = await getOverseasSnapshotComparison({
       ...pair.value, ...filters.value, grouped: true, skip: (page.value - 1) * pageSize, limit: pageSize
@@ -318,6 +334,7 @@ watch([pair, filters, page, reload], async (_, _previous, onCleanup) => {
 .version-summary .el-button + .el-button { margin-left: 0; }
 .version-summary small, .scope-note, .probe-change small { color: var(--el-text-color-secondary); }
 .group-total { font-weight: 600; }
+.version-column-heading { display: inline-flex; align-items: center; gap: 4px; }
 .scope-note { margin-left: 6px; }
 .version-pagination { justify-content: flex-end; margin-top: 10px; }
 .probe-change { display: flex; align-items: center; gap: 8px; }

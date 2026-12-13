@@ -255,6 +255,7 @@ async def overseas_snapshot_comparison_models(
 @router.get("/overseas/snapshots/comparison", response_model=OverseasSnapshotComparison | GroupedOverseasSnapshotComparison)
 async def overseas_snapshot_comparison(
     country_code: str | None = Query(None, pattern=OVERSEAS_SCOPE_PATTERN),
+    country_key: list[str] = Query(default=[], max_length=100),
     model_key: list[str] = Query(default=[], max_length=600),
     change: SnapshotChange | None = None,
     grouped: bool = Query(False),
@@ -266,6 +267,7 @@ async def overseas_snapshot_comparison(
     return await compare_overseas_snapshots(
         db, snapshot_ids=snapshot_ids, country_code=country_code,
         model_keys=model_key, change=change, skip=skip, limit=limit, grouped=grouped,
+        country_keys=country_key,
     )
 
 

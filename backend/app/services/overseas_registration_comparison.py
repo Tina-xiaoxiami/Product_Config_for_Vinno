@@ -254,6 +254,7 @@ async def compare_overseas_snapshots(
     skip: int,
     limit: int,
     grouped: bool = False,
+    country_keys: list[str] | None = None,
 ) -> OverseasSnapshotComparison | GroupedOverseasSnapshotComparison:
     # Align exact normalized combinations across releases, independent of source row or address metadata.
     comparison = SNAPSHOT_OVERSEAS_SCOPE + """,
@@ -268,6 +269,7 @@ async def compare_overseas_snapshots(
                     WHEN MIN(snapshot_id) = :target_id THEN 'added' ELSE 'removed' END AS change
         FROM overseas_scope
         WHERE (:country_code IS NULL OR country_code = :country_code)
+          AND (:country_keys = '[]' OR country_code IN (SELECT value FROM json_each(:country_keys)))
           AND (:model_keys = '[]' OR normalized_model IN (SELECT value FROM json_each(:model_keys)))
         GROUP BY country_code, normalized_model, normalized_probe, tracking_scope_status
     )
@@ -276,9 +278,11 @@ async def compare_overseas_snapshots(
         "baseline_id": snapshot_ids[0],
         "target_id": snapshot_ids[1],
         "country_code": country_code,
+        "country_keys": json.dumps(country_keys or []),
         "model_keys": json.dumps(model_keys),
         "new_address_rows": await new_address_scope_json(
-            session, (country_code,) if country_code else None, snapshot_ids=snapshot_ids,
+            session, (country_code,) if country_code else tuple(country_keys or ()) or None,
+            snapshot_ids=snapshot_ids,
         ),
     }
     if grouped:
