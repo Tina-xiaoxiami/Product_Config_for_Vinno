@@ -323,6 +323,25 @@ async def test_compare_ce_with_a_country_and_filter_by_registered_model(tmp_path
             assert {(item["country_code"], item["comparison_key"]) for item in options} == {
                 ("TH", "v10"), ("TH", "a3"), ("CE", "v10"),
             }
+            ce = (await client.get("/overseas/relations", params={
+                "country_code": "CE", "model_key": "vinno v10", "skip": 1, "limit": 1,
+            })).json()
+            assert ce["total"] == 2
+            assert ce["items"] == [{
+                "id": "ce:vinno v10:ce-only", "country_code": "CE",
+                "model_name": "VINNO V10", "probe_model": "CE-ONLY",
+                "registration_status": "reference_listed", "snapshot_date": "2026-04-29",
+                "data_scope": "ce_reference", "source_ref": "机型第 3 页 · 探头第 2、3 页", "ce_page": 2,
+            }]
+            ce_filtered = (await client.get("/overseas/relations", params={
+                "country_code": "CE", "q": "ｓ２-９ｃ",
+            })).json()
+            assert ce_filtered["total"] == 1
+            assert ce_filtered["items"][0]["probe_model"] == "S2-9C"
+            ce_unmatched = (await client.get("/overseas/relations", params={
+                "country_code": "CE", "model_key": "unknown",
+            })).json()
+            assert ce_unmatched["total"] == 0
             filtered = (await client.get("/overseas/relations", params={
                 "country_code": "TH", "model_key": "v10", "limit": 1, "skip": 1,
             })).json()
@@ -348,8 +367,10 @@ async def test_compare_ce_with_a_country_and_filter_by_registered_model(tmp_path
             assert (await client.get("/overseas/ce-reference")).content == ce_pdf.read_bytes()
             ce_pdf.write_bytes(b"changed version")
             assert (await client.get("/overseas/ce-reference")).status_code == 409
+            assert (await client.get("/overseas/relations", params={"country_code": "CE"})).status_code == 409
             ce_pdf.unlink()
             (tmp_path / comparison.CE_INDEX_NAME).unlink()
+            assert (await client.get("/overseas/relations", params={"country_code": "CE"})).status_code == 404
             missing = (await client.get("/overseas/comparison", params={"left": "CE", "right": "TH"})).json()
             assert not missing["left_available"]
             assert {row["status"] for row in missing["rows"]} == {"unpaired"}

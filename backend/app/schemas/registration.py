@@ -1,5 +1,7 @@
 """注册红线与产品策略查询结构。"""
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
@@ -344,8 +346,20 @@ class OverseasRegistrationRelationItem(BaseModel):
     visible_in_current_config: bool
 
 
+class OverseasCeRegistrationRelationItem(BaseModel):
+    id: str
+    country_code: Literal["CE"] = "CE"
+    model_name: str
+    probe_model: str
+    registration_status: Literal["reference_listed"] = "reference_listed"
+    snapshot_date: str
+    data_scope: Literal["ce_reference"] = "ce_reference"
+    source_ref: str
+    ce_page: int
+
+
 class OverseasRegistrationRelationList(BaseModel):
-    items: list[OverseasRegistrationRelationItem] = Field(default_factory=list)
+    items: list[OverseasRegistrationRelationItem | OverseasCeRegistrationRelationItem] = Field(default_factory=list)
     total: int
     skip: int
     limit: int

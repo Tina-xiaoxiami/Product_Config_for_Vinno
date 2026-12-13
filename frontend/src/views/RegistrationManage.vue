@@ -304,8 +304,8 @@
           <OverseasRegistrationVersionCompare
             v-else-if="overseasMode === 'versions'"
             :snapshots="overseasSnapshots"
-            :initial-country="overseasCountryCode"
-            :initial-model-keys="overseasModelKeys"
+            :initial-country="isCeScope ? '' : overseasCountryCode"
+            :initial-model-keys="isCeScope ? [] : overseasModelKeys"
             @open-workbook="openOverseasWorkbook"
           >
             <template #mode-actions>
@@ -324,6 +324,7 @@
                   aria-label="海外注册国家"
                   @change="changeOverseasCountry"
                 >
+                  <el-option label="CE（欧盟）" value="CE" />
                   <el-option
                     v-for="country in overseasCountries"
                     :key="country.country_code"
@@ -355,18 +356,19 @@
                 <el-button type="primary" :icon="Search" @click="runOverseasQuery">
                   查询
                 </el-button>
-                <el-button v-if="overseasModelKeys.length" @click="overseasMode = 'versions'">对比所选型号</el-button>
+                <el-button v-if="!isCeScope && overseasModelKeys.length" @click="overseasMode = 'versions'">对比所选型号</el-button>
               </div>
+              <el-alert v-if="overseasError" :title="overseasError" type="error" show-icon :closable="false" />
               <div class="summary-row">
                 <span>查询结果 <strong>{{ overseasTotal }}</strong></span>
-                <span>数据范围 <strong>{{ isOverseasNewAddress(overseasCountryCode) ? '新地址跟踪' : overseasCountryCode ? '注册历史' : '注册历史与在办跟踪' }}</strong></span>
+                <span>数据范围 <strong>{{ overseasScopeLabel }}</strong></span>
               </div>
             </div>
             <div ref="overseasTableRegion" :style="{ '--registration-table-height': `${overseasTableMaxHeight}px` }">
               <el-table ref="overseasTable" :data="overseasRows"
                 :class="{ 'registration-paged-table': overseasTotal > overseasPageSize }"
                 max-height="var(--registration-table-height)"
-                row-key="id" border stripe empty-text="当前筛选无海外注册记录">
+                row-key="id" border stripe :empty-text="overseasError || '当前筛选无海外注册记录'">
                 <el-table-column prop="country_code" label="国家/地区" min-width="150">
                   <template #default="scope">{{ formatOverseasRegistrationCountry(scope.row.country_code) }}</template>
                 </el-table-column>
@@ -376,13 +378,15 @@
                 </el-table-column>
                 <el-table-column label="注册状态" width="120" align="center">
                   <template #default="{ row }">
-                    <el-tag v-if="row.registration_status === 'in_progress'" type="warning" effect="plain">注册中</el-tag>
+                    <el-tag v-if="row.data_scope === 'ce_reference'" type="success" effect="plain">CE 范围列明</el-tag>
+                    <el-tag v-else-if="row.registration_status === 'in_progress'" type="warning" effect="plain">注册中</el-tag>
                     <el-tag v-else type="success" effect="plain">已完成注册</el-tag>
                   </template>
                 </el-table-column>
                 <el-table-column label="数据属性" min-width="150">
                   <template #default="scope">
-                    <el-tag v-if="scope.row.data_scope === 'registration_tracking'" type="info" effect="plain">
+                    <el-tag v-if="scope.row.data_scope === 'ce_reference'" type="info" effect="plain">受控 CE 原件</el-tag>
+                    <el-tag v-else-if="scope.row.data_scope === 'registration_tracking'" type="info" effect="plain">
                       {{ scope.row.tracking_scope_status === 'needs_review' ? '范围待核对' : scope.row.tracking_scope_status === 'model_only' ? '仅列型号' : '新地址跟踪' }}
                     </el-tag>
                     <el-tag v-else type="info" effect="plain">仅注册历史数据</el-tag>
@@ -395,6 +399,14 @@
                 <el-table-column label="原始材料" width="120" align="center">
                   <template #default="scope">
                     <el-button
+                      v-if="scope.row.data_scope === 'ce_reference'"
+                      link type="primary" tag="a" target="_blank" rel="noopener"
+                      :href="getOverseasCeReferenceUrl(scope.row.ce_page)" :title="scope.row.source_ref"
+                    >
+                      查看 CE 原件
+                    </el-button>
+                    <el-button
+                      v-else
                       link
                       type="primary"
                       :title="scope.row.source_ref"
@@ -1198,6 +1210,7 @@ import {
   getRegistrationPackageVersions,
   openRegistrationArtifactLocally,
   getOverseasRegistrationCountries,
+  getOverseasCeReferenceUrl,
   getOverseasRegistrationModels,
   getOverseasRegistrationRelations,
   getOverseasRegistrationSnapshots,
@@ -1275,9 +1288,16 @@ let differencePreviewSequence = 0
 let certificateAutofill = {}
 const publishing = ref(false)
 const overseasLoading = ref(false)
+const overseasError = ref('')
 const overseasMode = ref('query')
 const overseasCountries = ref([])
-const overseasCountryCode = ref('')
+const overseasCountryCode = ref('CE')
+const isCeScope = computed(() => overseasCountryCode.value === 'CE')
+const overseasScopeLabel = computed(() => {
+  if (isCeScope.value) return '受控 CE 注册范围'
+  if (isOverseasNewAddress(overseasCountryCode.value)) return '新地址跟踪'
+  return overseasCountryCode.value ? '注册历史' : '注册历史与在办跟踪'
+})
 const overseasModels = ref([])
 const overseasModelKeys = ref([])
 const overseasModelOptions = computed(() => registrationModelOptions(
@@ -1737,6 +1757,7 @@ const loadOverseasRelations = async () => {
   const sequence = ++overseasQuerySequence
   const page = overseasPage.value
   overseasLoading.value = true
+  overseasError.value = ''
   try {
     const result = await getOverseasRegistrationRelations({
       country_code: overseasCountryCode.value || undefined,
@@ -1753,11 +1774,11 @@ const loadOverseasRelations = async () => {
       return loadOverseasRelations()
     }
     overseasRows.value = result.items || []
-  } catch {
+  } catch (error) {
     if (sequence !== overseasQuerySequence) return
     overseasRows.value = []
     overseasTotal.value = 0
-    ElMessage.error('海外注册数据加载失败')
+    overseasError.value = error.response?.data?.detail || '海外注册数据加载失败'
   } finally {
     if (sequence === overseasQuerySequence) overseasLoading.value = false
   }
@@ -1783,8 +1804,11 @@ const changeOverseasCountry = () => {
 
 const loadOverseasCountries = async () => {
   try {
-    const [result, models] = await Promise.all([getOverseasRegistrationCountries(), getOverseasRegistrationModels()])
-    overseasCountries.value = result.items || []
+    const [result, models] = await Promise.all([
+      getOverseasRegistrationCountries(),
+      getOverseasRegistrationModels(true).catch(() => getOverseasRegistrationModels())
+    ])
+    overseasCountries.value = (result.items || []).filter(country => country.country_code !== 'CE')
     overseasModels.value = models || []
   } catch {
     overseasCountries.value = []

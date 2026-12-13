@@ -105,6 +105,7 @@ from app.services.overseas_registration_comparison import (
     compare_overseas_registrations,
     list_overseas_model_options,
     list_snapshot_comparison_models,
+    list_ce_registration_relations,
     load_ce_reference,
 )
 from app.services.overseas_registration_tracking import OVERSEAS_SCOPE_PATTERN
@@ -154,6 +155,16 @@ async def overseas_registration_relations(
     model_key: list[str] = Query(default=[], max_length=600),
     db: AsyncSession = Depends(get_db),
 ):
+    if country_code == "CE":
+        try:
+            result = await asyncio.to_thread(
+                list_ce_registration_relations, query=q, model_keys=model_key, skip=skip, limit=limit,
+            )
+        except (OSError, ValueError) as error:
+            raise HTTPException(status_code=409, detail="无法读取受控 CE 原件，请核对原件与版本") from error
+        if result is None:
+            raise HTTPException(status_code=404, detail="尚无受控 CE 原件")
+        return result
     items, total = await list_overseas_registration_relations(
         db,
         country_code=country_code,

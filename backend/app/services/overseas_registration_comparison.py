@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.schemas.registration import OverseasCeRegistrationRelationItem, OverseasRegistrationRelationList
 from app.services.controlled_material_import import CONTROLLED_MATERIALS_ROOT
 from app.services.overseas_registration_tracking import (
     ACTIVE_OVERSEAS_SCOPE,
@@ -82,6 +83,50 @@ class ComparisonEvidence(BaseModel):
     ce_page: int | None = None
     registration_status: str | None = None
     tracking_scope_status: str | None = None
+
+
+def ce_scope_entries(reference: CEReference):
+    for group in reference.groups:
+        probe_pages = "、".join(map(str, group.probe_pages))
+        for name, page in group.model_pages.items():
+            yield group.probes, ComparisonEvidence(
+                model_name=name,
+                source_refs=[f"机型第 {page} 页", f"探头第 {probe_pages} 页"],
+                ce_page=group.probe_pages[0],
+            )
+
+
+def list_ce_registration_relations(
+    *, query: str | None, model_keys: list[str], skip: int, limit: int,
+) -> OverseasRegistrationRelationList | None:
+    loaded = load_ce_reference()
+    if not loaded:
+        return None
+    reference, _ = loaded
+    selected = set(model_keys)
+    search = normalize_business_name(query).casefold()
+    matches = []
+    for probes, evidence in ce_scope_entries(reference):
+        model_key = normalize_business_name(evidence.model_name).casefold()
+        if selected and model_key not in selected:
+            continue
+        by_probe = {normalize_business_name(probe).casefold(): probe for probe in probes}
+        matches.extend(
+            (model_key, probe_key, probe, evidence)
+            for probe_key, probe in by_probe.items()
+            if search in model_key or search in probe_key
+        )
+    return OverseasRegistrationRelationList(
+        items=[
+            OverseasCeRegistrationRelationItem(
+                id=f"ce:{model_key}:{probe_key}", model_name=evidence.model_name, probe_model=probe,
+                snapshot_date=reference.date, source_ref=" · ".join(evidence.source_refs),
+                ce_page=evidence.ce_page,
+            )
+            for model_key, probe_key, probe, evidence in matches[skip : skip + limit]
+        ],
+        total=len(matches), skip=skip, limit=limit,
+    )
 
 
 class ComparisonRow(BaseModel):
@@ -208,6 +253,7 @@ async def list_overseas_model_options(session: AsyncSession, *, include_ce: bool
     options = [
         RegistrationModelOption(**row, comparison_key=comparison_model_key(row["model_name"]))
         for row in result.mappings()
+        if not include_ce or row["country_code"] != "CE"
     ]
     reference = await asyncio.to_thread(load_ce_reference) if include_ce else None
     if reference:
@@ -261,18 +307,15 @@ async def compare_overseas_registrations(
         available.add("CE")
         # Start from the selected country's recorded models when the user hasn't chosen any.
         other = right if left == "CE" else left
-        for group in reference[0].groups:
-            for name, page in group.model_pages.items():
-                key = comparison_model_key(name)
-                models["CE"].add(key)
-                if key not in (selected or models[other]):
-                    continue
-                refs = [f"机型第 {page} 页", f"探头第 {'、'.join(map(str, group.probe_pages))} 页"]
-                evidence = ComparisonEvidence(model_name=name, source_refs=refs, ce_page=group.probe_pages[0])
-                for probe in group.probes:
-                    pair = (key, normalize_business_name(probe).casefold(), "")
-                    pairs["CE"][pair] = evidence
-                    probe_names.setdefault(pair, probe)
+        for probes, evidence in ce_scope_entries(reference[0]):
+            key = comparison_model_key(evidence.model_name)
+            models["CE"].add(key)
+            if key not in (selected or models[other]):
+                continue
+            for probe in probes:
+                pair = (key, normalize_business_name(probe).casefold(), "")
+                pairs["CE"][pair] = evidence
+                probe_names.setdefault(pair, probe)
 
     left_pairs, right_pairs = pairs[left], pairs[right]
     search = normalize_business_name(query).casefold()
