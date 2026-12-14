@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Literal
 
@@ -10,6 +11,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.schemas.registration import OverseasCeRegistrationRelationItem, OverseasRegistrationRelationList
 from app.services.controlled_material_import import CONTROLLED_MATERIALS_ROOT
 from app.services.overseas_registration_tracking import (
     ACTIVE_OVERSEAS_SCOPE,
@@ -84,6 +86,50 @@ class ComparisonEvidence(BaseModel):
     tracking_scope_status: str | None = None
 
 
+def ce_scope_entries(reference: CEReference):
+    for group in reference.groups:
+        probe_pages = "、".join(map(str, group.probe_pages))
+        for name, page in group.model_pages.items():
+            yield group.probes, ComparisonEvidence(
+                model_name=name,
+                source_refs=[f"机型第 {page} 页", f"探头第 {probe_pages} 页"],
+                ce_page=group.probe_pages[0],
+            )
+
+
+def list_ce_registration_relations(
+    *, query: str | None, model_keys: list[str], skip: int, limit: int,
+) -> OverseasRegistrationRelationList | None:
+    loaded = load_ce_reference()
+    if not loaded:
+        return None
+    reference, _ = loaded
+    selected = set(model_keys)
+    search = normalize_business_name(query).casefold()
+    matches = []
+    for probes, evidence in ce_scope_entries(reference):
+        model_key = normalize_business_name(evidence.model_name).casefold()
+        if selected and model_key not in selected:
+            continue
+        by_probe = {normalize_business_name(probe).casefold(): probe for probe in probes}
+        matches.extend(
+            (model_key, probe_key, probe, evidence)
+            for probe_key, probe in by_probe.items()
+            if search in model_key or search in probe_key
+        )
+    return OverseasRegistrationRelationList(
+        items=[
+            OverseasCeRegistrationRelationItem(
+                id=f"ce:{model_key}:{probe_key}", model_name=evidence.model_name, probe_model=probe,
+                snapshot_date=reference.date, source_ref=" · ".join(evidence.source_refs),
+                ce_page=evidence.ce_page,
+            )
+            for model_key, probe_key, probe, evidence in matches[skip : skip + limit]
+        ],
+        total=len(matches), skip=skip, limit=limit,
+    )
+
+
 class ComparisonRow(BaseModel):
     model_name: str
     probe_model: str
@@ -120,6 +166,64 @@ class OverseasSnapshotComparison(BaseModel):
     total: int
 
 
+class SnapshotComparisonModel(BaseModel):
+    key: str
+    name: str
+
+
+class SnapshotComparisonProbeGroup(BaseModel):
+    change: SnapshotChange
+    tracking_scope_status: str | None = None
+    probes: list[str]
+
+
+class SnapshotComparisonGroup(BaseModel):
+    country_code: str
+    models: list[SnapshotComparisonModel]
+    probe_groups: list[SnapshotComparisonProbeGroup]
+
+
+class GroupedOverseasSnapshotComparison(BaseModel):
+    rows: list[SnapshotComparisonGroup]
+    counts: dict[SnapshotChange, int]
+    total: int
+
+
+def group_snapshot_comparison(
+    rows: Iterable[Mapping], *, change: SnapshotChange | None, skip: int, limit: int,
+) -> GroupedOverseasSnapshotComparison:
+    counts: dict[SnapshotChange, int] = {"added": 0, "removed": 0, "unchanged": 0}
+    visible_changes = {change} if change else {"added", "removed"}
+    models = {}
+    for row in rows:
+        state = row["change"]
+        counts[state] += 1
+        if state not in visible_changes:
+            continue
+        model = models.setdefault((row["country_code"], row["model_key"]), (row["model_name"], {}))
+        model[1][(state, row["tracking_scope_status"] or "", row["probe_key"])] = row["probe_model"]
+
+    groups = {}
+    for (country, model_key), (name, probes) in models.items():
+        signature = tuple(sorted(probes))
+        key = (country, signature)
+        if key not in groups:
+            probe_groups = {}
+            for state, scope, probe_key in signature:
+                probe_groups.setdefault((state, scope), []).append(probes[state, scope, probe_key])
+            groups[key] = SnapshotComparisonGroup(
+                country_code=country, models=[],
+                probe_groups=[
+                    SnapshotComparisonProbeGroup(change=state, tracking_scope_status=scope or None, probes=names)
+                    for (state, scope), names in probe_groups.items()
+                ],
+            )
+        groups[key].models.append(SnapshotComparisonModel(key=model_key, name=name))
+    return GroupedOverseasSnapshotComparison(
+        rows=list(groups.values())[skip : skip + limit], counts=counts, total=len(groups),
+    )
+
+
 async def list_snapshot_comparison_models(
     session: AsyncSession, snapshot_ids: tuple[int, int],
 ) -> list[RegistrationModelOption]:
@@ -149,7 +253,9 @@ async def compare_overseas_snapshots(
     change: SnapshotChange | None,
     skip: int,
     limit: int,
-) -> OverseasSnapshotComparison:
+    grouped: bool = False,
+    country_keys: list[str] | None = None,
+) -> OverseasSnapshotComparison | GroupedOverseasSnapshotComparison:
     # Align exact normalized combinations across releases, independent of source row or address metadata.
     comparison = SNAPSHOT_OVERSEAS_SCOPE + """,
     changes AS (
@@ -163,6 +269,7 @@ async def compare_overseas_snapshots(
                     WHEN MIN(snapshot_id) = :target_id THEN 'added' ELSE 'removed' END AS change
         FROM overseas_scope
         WHERE (:country_code IS NULL OR country_code = :country_code)
+          AND (:country_keys = '[]' OR country_code IN (SELECT value FROM json_each(:country_keys)))
           AND (:model_keys = '[]' OR normalized_model IN (SELECT value FROM json_each(:model_keys)))
         GROUP BY country_code, normalized_model, normalized_probe, tracking_scope_status
     )
@@ -171,11 +278,20 @@ async def compare_overseas_snapshots(
         "baseline_id": snapshot_ids[0],
         "target_id": snapshot_ids[1],
         "country_code": country_code,
+        "country_keys": json.dumps(country_keys or []),
         "model_keys": json.dumps(model_keys),
         "new_address_rows": await new_address_scope_json(
-            session, (country_code,) if country_code else None, snapshot_ids=snapshot_ids,
+            session, (country_code,) if country_code else tuple(country_keys or ()) or None,
+            snapshot_ids=snapshot_ids,
         ),
     }
+    if grouped:
+        result = await session.execute(text(comparison + """
+            SELECT country_code, model_key, model_name, probe_key, probe_model, tracking_scope_status, change
+            FROM changes ORDER BY country_code, model_key, probe_key, tracking_scope_status
+        """), params)
+        return group_snapshot_comparison(result.mappings(), change=change, skip=skip, limit=limit)
+
     totals = await session.execute(text(comparison + """
         SELECT change, COUNT(*) AS count FROM changes GROUP BY change
     """), params)
@@ -208,6 +324,7 @@ async def list_overseas_model_options(session: AsyncSession, *, include_ce: bool
     options = [
         RegistrationModelOption(**row, comparison_key=comparison_model_key(row["model_name"]))
         for row in result.mappings()
+        if not include_ce or row["country_code"] != "CE"
     ]
     reference = await asyncio.to_thread(load_ce_reference) if include_ce else None
     if reference:
@@ -261,18 +378,15 @@ async def compare_overseas_registrations(
         available.add("CE")
         # Start from the selected country's recorded models when the user hasn't chosen any.
         other = right if left == "CE" else left
-        for group in reference[0].groups:
-            for name, page in group.model_pages.items():
-                key = comparison_model_key(name)
-                models["CE"].add(key)
-                if key not in (selected or models[other]):
-                    continue
-                refs = [f"机型第 {page} 页", f"探头第 {'、'.join(map(str, group.probe_pages))} 页"]
-                evidence = ComparisonEvidence(model_name=name, source_refs=refs, ce_page=group.probe_pages[0])
-                for probe in group.probes:
-                    pair = (key, normalize_business_name(probe).casefold(), "")
-                    pairs["CE"][pair] = evidence
-                    probe_names.setdefault(pair, probe)
+        for probes, evidence in ce_scope_entries(reference[0]):
+            key = comparison_model_key(evidence.model_name)
+            models["CE"].add(key)
+            if key not in (selected or models[other]):
+                continue
+            for probe in probes:
+                pair = (key, normalize_business_name(probe).casefold(), "")
+                pairs["CE"][pair] = evidence
+                probe_names.setdefault(pair, probe)
 
     left_pairs, right_pairs = pairs[left], pairs[right]
     search = normalize_business_name(query).casefold()

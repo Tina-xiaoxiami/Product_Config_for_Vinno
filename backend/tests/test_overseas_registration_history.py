@@ -263,10 +263,31 @@ async def test_compare_snapshots_filters_both_versions_without_changing_active_v
             assert [(row["probe_model"], row["change"]) for row in differences["rows"]] == [("F2-5C", "added")]
             second_page = (await client.get(url, params={**pair, "limit": 1, "skip": 1})).json()
             assert [(row["probe_model"], row["change"]) for row in second_page["rows"]] == [("S2-9C", "removed")]
+            grouped = (await client.get(url, params={**pair, "grouped": True, "limit": 1})).json()
+            assert grouped["counts"] == differences["counts"]
+            assert grouped["total"] == 1
+            assert grouped["rows"] == [{
+                "country_code": "TH", "models": [{"key": "v10", "name": "V10"}],
+                "probe_groups": [
+                    {"change": "added", "tracking_scope_status": None, "probes": ["F2-5C"]},
+                    {"change": "removed", "tracking_scope_status": None, "probes": ["S2-9C"]},
+                ],
+            }]
             tracking_query = {**pair, "country_code": "TH-NEW", "model_key": "v10", "change": "unchanged"}
             tracking = (await client.get(url, params=tracking_query)).json()["rows"][0]
             assert tracking["baseline_ref"] == "新地址注册!A2:C2"
             assert tracking["target_ref"] == "新地址注册-进行中!A2:C2"
+            multi_market = (await client.get(url, params={
+                **pair, "country_key": ["US", "TH-NEW"], "model_key": ["v10", "x1"],
+                "grouped": True, "change": "unchanged",
+            })).json()
+            assert multi_market["total"] == 1
+            assert multi_market["rows"][0]["country_code"] == "TH-NEW"
+            assert multi_market["rows"][0]["models"] == [{"key": "v10", "name": "V10"}]
+            disjoint = (await client.get(url, params={
+                **pair, "country_code": "TH", "country_key": ["US", "TH-NEW"], "grouped": True,
+            })).json()
+            assert disjoint["total"] == 0
             missing_model = (await client.get(url, params={**tracking_query, "model_key": "x1"})).json()
             assert missing_model["total"] == 0
             active = (await client.get("/overseas/relations", params={"country_code": "TH"})).json()
@@ -275,6 +296,36 @@ async def test_compare_snapshots_filters_both_versions_without_changing_active_v
             assert (await client.get(url, params={**pair, "target_id": 999})).status_code == 404
     finally:
         await engine.dispose()
+
+
+def test_snapshot_grouping_merges_only_matching_market_and_probe_changes_before_pagination():
+    from app.services.overseas_registration_comparison import group_snapshot_comparison
+
+    def row(country, model, probe, change, scope=None):
+        return dict(country_code=country, model_key=model.lower(), model_name=model,
+                    probe_key=probe.lower(), probe_model=probe, change=change, tracking_scope_status=scope)
+
+    rows = [
+        row("TH", "A2", "P1", "added"), row("TH", "A2", "P2", "removed"),
+        row("TH", "A3", "P2", "removed"), row("TH", "A3", "P1", "added"),
+        row("TH", "A4", "P1", "removed"), row("TH", "A4", "P2", "added"),
+        row("TH", "A5", "P1", "added", "needs_review"), row("TH", "A5", "P2", "removed"),
+        row("US", "A2", "P1", "added"), row("US", "A2", "P2", "removed"),
+        row("TH", "A2", "P3", "unchanged"),
+    ]
+    first = group_snapshot_comparison(rows, change=None, skip=0, limit=1)
+    assert first.total == 4
+    assert first.counts == {"added": 5, "removed": 5, "unchanged": 1}
+    assert [(model.key, model.name) for model in first.rows[0].models] == [("a2", "A2"), ("a3", "A3")]
+    assert [(group.change, group.probes) for group in first.rows[0].probe_groups] == [("added", ["P1"]), ("removed", ["P2"])]
+
+    rest = group_snapshot_comparison(rows, change=None, skip=1, limit=3)
+    assert [(group.country_code, [model.name for model in group.models]) for group in rest.rows] == [
+        ("TH", ["A4"]), ("TH", ["A5"]), ("US", ["A2"]),
+    ]
+    unchanged = group_snapshot_comparison(rows, change="unchanged", skip=0, limit=1)
+    assert unchanged.total == 1
+    assert unchanged.rows[0].probe_groups[0].probes == ["P3"]
 
 
 @pytest.mark.asyncio
@@ -323,6 +374,25 @@ async def test_compare_ce_with_a_country_and_filter_by_registered_model(tmp_path
             assert {(item["country_code"], item["comparison_key"]) for item in options} == {
                 ("TH", "v10"), ("TH", "a3"), ("CE", "v10"),
             }
+            ce = (await client.get("/overseas/relations", params={
+                "country_code": "CE", "model_key": "vinno v10", "skip": 1, "limit": 1,
+            })).json()
+            assert ce["total"] == 2
+            assert ce["items"] == [{
+                "id": "ce:vinno v10:ce-only", "country_code": "CE",
+                "model_name": "VINNO V10", "probe_model": "CE-ONLY",
+                "registration_status": "reference_listed", "snapshot_date": "2026-04-29",
+                "data_scope": "ce_reference", "source_ref": "机型第 3 页 · 探头第 2、3 页", "ce_page": 2,
+            }]
+            ce_filtered = (await client.get("/overseas/relations", params={
+                "country_code": "CE", "q": "ｓ２-９ｃ",
+            })).json()
+            assert ce_filtered["total"] == 1
+            assert ce_filtered["items"][0]["probe_model"] == "S2-9C"
+            ce_unmatched = (await client.get("/overseas/relations", params={
+                "country_code": "CE", "model_key": "unknown",
+            })).json()
+            assert ce_unmatched["total"] == 0
             filtered = (await client.get("/overseas/relations", params={
                 "country_code": "TH", "model_key": "v10", "limit": 1, "skip": 1,
             })).json()
@@ -348,8 +418,10 @@ async def test_compare_ce_with_a_country_and_filter_by_registered_model(tmp_path
             assert (await client.get("/overseas/ce-reference")).content == ce_pdf.read_bytes()
             ce_pdf.write_bytes(b"changed version")
             assert (await client.get("/overseas/ce-reference")).status_code == 409
+            assert (await client.get("/overseas/relations", params={"country_code": "CE"})).status_code == 409
             ce_pdf.unlink()
             (tmp_path / comparison.CE_INDEX_NAME).unlink()
+            assert (await client.get("/overseas/relations", params={"country_code": "CE"})).status_code == 404
             missing = (await client.get("/overseas/comparison", params={"left": "CE", "right": "TH"})).json()
             assert not missing["left_available"]
             assert {row["status"] for row in missing["rows"]} == {"unpaired"}

@@ -256,10 +256,17 @@ export const getConfiguredRegistrationModels = (params) =>
   api.get('/registrations/configured-models', { params })
 export const getRegistrationModels = (params) =>
   api.get('/registrations/models', { params })
+export const getRegistrationModelCatalog = (params) =>
+  api.get('/registrations/model-catalog', { params })
 export const getRegistrationProbes = (params) =>
   api.get('/registrations/probes', { params })
-export const getRegistrationModelProbes = (registrationModelId) =>
-  api.get(`/registrations/models/${registrationModelId}/probes`)
+export const getRegistrationModelProbes = (registrationModelId, { includeHistory = false, signal } = {}) =>
+  api.get(`/registrations/models/${registrationModelId}/probes`, {
+    params: includeHistory ? { include_history: true } : undefined,
+    signal
+  })
+export const getRegistrationCertificateUrl = (versionId) =>
+  `/api/registrations/package-versions/${versionId}/artifacts/certificate`
 export const getRegistrationPackages = (params) =>
   api.get('/registrations/packages', { params })
 export const setRegistrationPackageEnabled = (packageId, data) =>

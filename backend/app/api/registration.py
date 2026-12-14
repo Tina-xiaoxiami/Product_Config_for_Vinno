@@ -34,6 +34,7 @@ from app.schemas.registration import (
     RegistrationArtifactWorkbook,
     RegistrationMasterProbeList,
     RegistrationDifferenceSummary,
+    RegistrationModelCatalog,
     RegistrationModelList,
     RegistrationPackageBase,
     RegistrationPackageEnableUpdate,
@@ -77,6 +78,7 @@ from app.services.registration_package_query import (
 from app.services.registration_query import (
     list_configured_registration_models,
     list_product_registration_probes,
+    list_registration_model_catalog,
     list_registration_model_probes,
     list_registration_models,
 )
@@ -95,6 +97,7 @@ from app.services.overseas_registration_history import (
     stage_overseas_registration_snapshot,
 )
 from app.services.overseas_registration_comparison import (
+    GroupedOverseasSnapshotComparison,
     OverseasRegistrationComparison,
     OverseasSnapshotComparison,
     RegistrationModelOption,
@@ -103,6 +106,7 @@ from app.services.overseas_registration_comparison import (
     compare_overseas_registrations,
     list_overseas_model_options,
     list_snapshot_comparison_models,
+    list_ce_registration_relations,
     load_ce_reference,
 )
 from app.services.overseas_registration_tracking import OVERSEAS_SCOPE_PATTERN
@@ -152,6 +156,16 @@ async def overseas_registration_relations(
     model_key: list[str] = Query(default=[], max_length=600),
     db: AsyncSession = Depends(get_db),
 ):
+    if country_code == "CE":
+        try:
+            result = await asyncio.to_thread(
+                list_ce_registration_relations, query=q, model_keys=model_key, skip=skip, limit=limit,
+            )
+        except (OSError, ValueError) as error:
+            raise HTTPException(status_code=409, detail="无法读取受控 CE 原件，请核对原件与版本") from error
+        if result is None:
+            raise HTTPException(status_code=404, detail="尚无受控 CE 原件")
+        return result
     items, total = await list_overseas_registration_relations(
         db,
         country_code=country_code,
@@ -238,11 +252,13 @@ async def overseas_snapshot_comparison_models(
     return await list_snapshot_comparison_models(db, snapshot_ids)
 
 
-@router.get("/overseas/snapshots/comparison", response_model=OverseasSnapshotComparison)
+@router.get("/overseas/snapshots/comparison", response_model=OverseasSnapshotComparison | GroupedOverseasSnapshotComparison)
 async def overseas_snapshot_comparison(
     country_code: str | None = Query(None, pattern=OVERSEAS_SCOPE_PATTERN),
+    country_key: list[str] = Query(default=[], max_length=100),
     model_key: list[str] = Query(default=[], max_length=600),
     change: SnapshotChange | None = None,
+    grouped: bool = Query(False),
     skip: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=200),
     snapshot_ids: tuple[int, int] = Depends(_overseas_snapshot_pair),
@@ -250,7 +266,8 @@ async def overseas_snapshot_comparison(
 ):
     return await compare_overseas_snapshots(
         db, snapshot_ids=snapshot_ids, country_code=country_code,
-        model_keys=model_key, change=change, skip=skip, limit=limit,
+        model_keys=model_key, change=change, skip=skip, limit=limit, grouped=grouped,
+        country_keys=country_key,
     )
 
 
@@ -895,17 +912,33 @@ async def registration_models(
     return RegistrationModelList(items=items, total=total, skip=skip, limit=limit)
 
 
+@router.get("/model-catalog", response_model=RegistrationModelCatalog)
+async def registration_model_catalog(
+    country_code: str = Query("CN", pattern="^[A-Z]{2}$"),
+    q: str | None = Query(None, max_length=200),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=200),
+    db: AsyncSession = Depends(get_db),
+):
+    items, total = await list_registration_model_catalog(
+        db, country_code=country_code, query=q, skip=skip, limit=limit
+    )
+    return RegistrationModelCatalog(items=items, total=total, skip=skip, limit=limit)
+
+
 @router.get(
     "/models/{registration_model_id}/probes",
     response_model=RegistrationMasterProbeList,
 )
 async def registration_model_probes(
     registration_model_id: int,
+    include_history: bool = Query(False),
     db: AsyncSession = Depends(get_db),
 ):
     result = await list_registration_model_probes(
         db,
         registration_model_id=registration_model_id,
+        include_history=include_history,
     )
     if result is None:
         raise HTTPException(status_code=404, detail="注册型号不存在")

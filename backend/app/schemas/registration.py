@@ -1,5 +1,7 @@
 """注册红线与产品策略查询结构。"""
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
@@ -30,6 +32,34 @@ class RegistrationModelItem(BaseModel):
 
 class RegistrationModelList(BaseModel):
     items: list[RegistrationModelItem]
+    total: int
+    skip: int
+    limit: int
+
+
+class RegistrationModelScope(BaseModel):
+    registration_model_id: int | None = None
+    channel_count: int | None = None
+    source_document_id: int | None = None
+    package_id: int
+    package_name: str
+    registration_number: str | None = None
+    is_enabled: bool
+    version_id: int
+    version_no: int
+    status: str
+    effective_date: str | None = None
+    published_at: str | None = None
+
+
+class RegistrationModelCatalogItem(BaseModel):
+    model_key: str
+    model_name: str
+    scopes: list[RegistrationModelScope]
+
+
+class RegistrationModelCatalog(BaseModel):
+    items: list[RegistrationModelCatalogItem]
     total: int
     skip: int
     limit: int
@@ -316,8 +346,20 @@ class OverseasRegistrationRelationItem(BaseModel):
     visible_in_current_config: bool
 
 
+class OverseasCeRegistrationRelationItem(BaseModel):
+    id: str
+    country_code: Literal["CE"] = "CE"
+    model_name: str
+    probe_model: str
+    registration_status: Literal["reference_listed"] = "reference_listed"
+    snapshot_date: str
+    data_scope: Literal["ce_reference"] = "ce_reference"
+    source_ref: str
+    ce_page: int
+
+
 class OverseasRegistrationRelationList(BaseModel):
-    items: list[OverseasRegistrationRelationItem] = Field(default_factory=list)
+    items: list[OverseasRegistrationRelationItem | OverseasCeRegistrationRelationItem] = Field(default_factory=list)
     total: int
     skip: int
     limit: int
