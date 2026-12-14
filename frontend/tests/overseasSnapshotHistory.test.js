@@ -15,6 +15,9 @@ test('the comparison defaults to one published snapshot per original document', 
   assert.deepEqual(visibleOverseasSnapshots(history, false, []).map(item => item.id), [6, 5])
   assert.deepEqual(visibleOverseasSnapshots(history, true, []).map(item => item.id), [8, 7, 6, 5, 1])
   assert.deepEqual(history.find(group => group.latestPublished?.id === 5).snapshots.map(item => item.id), [5, 1])
+  assert.deepEqual(history.map(group => [group.latestPublished?.id, group.versionNumber]), [
+    [undefined, null], [6, 2], [5, 1]
+  ])
 })
 
 test('hiding history remains reversible and the active snapshot always stays available', () => {
@@ -22,4 +25,14 @@ test('hiding history remains reversible and the active snapshot always stays ava
   assert.deepEqual(visibleOverseasSnapshots(history, false, ['5', '6']).map(item => item.id), [6])
   assert.deepEqual(visibleOverseasSnapshots(history, true, ['5']).map(item => item.id), [8, 7, 6, 1])
   assert.deepEqual(visibleOverseasSnapshots(history, false, []).map(item => item.id), [6, 5])
+})
+
+test('publishing a new revision keeps the number of the original document', () => {
+  const history = groupOverseasSnapshots([
+    ...snapshots.map(snapshot => snapshot.id === 6 ? { ...snapshot, status: 'superseded' } : snapshot),
+    { id: 9, source_document_id: 88, status: 'active' }
+  ])
+  assert.deepEqual(history.filter(group => group.latestPublished).map(group => [
+    group.latestPublished.id, group.versionNumber
+  ]), [[9, 1], [6, 2]])
 })

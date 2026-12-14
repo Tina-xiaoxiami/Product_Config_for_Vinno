@@ -92,7 +92,7 @@
             <span>{{ snapshotLabel(group.latestPublished ?? group.snapshots[0]) }} · {{ group.snapshots.length }} 条快照</span>
           </summary>
           <div v-for="snapshot in group.snapshots" :key="snapshot.id" class="snapshot-history-row">
-            <span>{{ snapshotLabel(snapshot) }} · {{ snapshot.revision ? `修订 ${snapshot.revision}` : '首次导入' }}</span>
+            <span>#{{ snapshot.id }} · {{ snapshotDateAndStatus(snapshot) }} · {{ snapshotRevision(snapshot) }}</span>
             <el-button v-if="snapshot.status === 'superseded'" link type="primary"
               @click="toggleSnapshotVisibility(snapshot.id)">
               {{ hiddenSnapshotIds.includes(String(snapshot.id)) ? '恢复到对比列表' : '从对比列表隐藏' }}
@@ -130,7 +130,7 @@
               <template v-for="side in evidenceSides" :key="side.key">
                 <el-button v-if="row[side.key] && side.snapshot && side.snapshot.status !== 'draft'" link type="primary"
                   :title="row[side.key]" @click="openSource(row[side.key], side.snapshot)">
-                  #{{ side.snapshot.id }} 原表
+                  {{ versionName(side.snapshot) }} 原表
                 </el-button>
               </template>
             </template>
@@ -230,9 +230,20 @@ const changes = {
   unchanged: { text: '相同', type: 'info' }
 }
 const snapshotStatuses = { active: '生效', superseded: '历史', draft: '草稿' }
-const snapshotLabel = snapshot =>
-  `#${snapshot.id} · ${snapshot.snapshot_date || '日期未标注'} · ${snapshotStatuses[snapshot.status]}`
 const snapshotGroups = computed(() => groupOverseasSnapshots(props.snapshots))
+const snapshotGroupById = computed(() => new Map(snapshotGroups.value.flatMap(group =>
+  group.snapshots.map(snapshot => [snapshot.id, group])
+)))
+const snapshotRevision = snapshot => snapshot.revision ? `修订 ${snapshot.revision}` : '首次导入'
+const snapshotDateAndStatus = snapshot =>
+  `${snapshot.snapshot_date || '日期未标注'} · ${snapshotStatuses[snapshot.status]}`
+const versionName = snapshot => {
+  const group = snapshotGroupById.value.get(snapshot.id)
+  if (!group?.versionNumber) return `草稿 #${snapshot.id}`
+  const label = `版本 ${group.versionNumber}`
+  return group.latestPublished.id === snapshot.id ? label : `${label} · ${snapshotRevision(snapshot)}`
+}
+const snapshotLabel = snapshot => `${versionName(snapshot)} · ${snapshotDateAndStatus(snapshot)}`
 const comparisonSnapshots = computed(() =>
   visibleOverseasSnapshots(snapshotGroups.value, showAllSnapshots.value, hiddenSnapshotIds.value)
 )
