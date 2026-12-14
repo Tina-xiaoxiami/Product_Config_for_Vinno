@@ -171,7 +171,10 @@ def _resolve_scope_keys(connection: sqlite3.Connection, snapshot: dict) -> list[
             scope = stored_scope(key)
         except KnowledgeScopeError as exc:
             raise KnowledgeQaSnapshotError("快照中的机型范围记录无效") from exc
-        if scope:
+        if scope and scope["product_model_id"] is None and scope["model_name"]:
+            if not connection.execute("SELECT 1 FROM product_models WHERE name=?", (scope["model_name"],)).fetchone():
+                raise KnowledgeQaSnapshotError("快照中的通用机型名称未在目标库登记，已拒绝恢复")
+        if scope and scope["product_model_id"] is not None:
             try:
                 row = connection.execute(
                     "SELECT p.name, s.name AS series_name FROM product_models p "

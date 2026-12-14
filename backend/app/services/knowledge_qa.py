@@ -16,7 +16,8 @@ from app.services.knowledge_scope_migration import has_monotonic_question_ids
 
 from app.services.knowledge_scope import (
     KnowledgeScopeError, KnowledgeScopeUnavailable, document_matches_scope, document_model_identity_unique,
-    a_only_question, compatible_scope_keys, missing_scope_fields, resolve_query_scope, resolve_search_scope, scope_expression, scope_key,
+    a_only_question, compatible_scope_keys, general_scope_covers, infer_maintenance_scope, is_general_scope,
+    missing_scope_fields, resolve_query_scope, resolve_search_scope, scope_expression, scope_key, scopes_overlap,
     scope_schema_ready, stored_scope,
 )
 
@@ -45,6 +46,14 @@ class KnowledgeQaError(ValueError):
 def normalize_question(value: str) -> str:
     normalized = unicodedata.normalize("NFKC", str(value or "")).casefold()
     return "".join(character for character in normalized if character.isalnum())
+
+
+def _general_question_key(value: str) -> str:
+    value = unicodedata.normalize("NFKC", value).casefold()
+    without_scope = re.sub(r"国内外|国内|海外|国外|中国区|\b(?:china|overseas?)\b", "", value)
+    without_scope = re.sub(r"(?<![a-z0-9])vinno\s*(?=\d)", "v", without_scope)
+    without_scope = re.sub(r"(?<![\d.])(?:软件版本|版本|ver\s*|v)?\s*\d+(?:\.\d+){2,3}(?![\d.])", "", without_scope)
+    return normalize_question(without_scope)
 
 
 def _semantic_core(value: str) -> str:
@@ -375,13 +384,14 @@ async def _checked_question_text(session: AsyncSession, question: dict, value: s
 async def save_answer_draft(
     session: AsyncSession, question_id: int | None, *, expected_version: int, expected_draft_revision: int,
     question_text: str | None, answer_text: str, change_note: str,
-    alias_questions: list[str] | None, citations: list[dict] | None, new_scope: dict | None = None, commit: bool = True,
+    alias_questions: list[str] | None, citations: list[dict] | None, new_scope: dict | None = None, infer_scope: bool = False, commit: bool = True,
 ) -> dict | None:
     if commit:
         await session.execute(text("BEGIN IMMEDIATE"))
     try:
         if question_id is None:
-            resolved = await resolve_query_scope(session, new_scope)
+            resolved = (await infer_maintenance_scope(session, question_text or "") if infer_scope
+                        else await resolve_query_scope(session, new_scope))
             if not resolved or len(normalize_question(question_text or "")) < 2:
                 raise KnowledgeQaError("保存草稿前请补齐问题及适用范围")
             question_id = await ensure_question(session, question_text, scope_key(resolved), count_ask=False)
@@ -399,6 +409,10 @@ async def save_answer_draft(
         wording = await _checked_question_text(
             session, question, question_text if question_text is not None else previous.get("question_text", question["question_text"]),
         )
+        if (question["scope"] and is_general_scope(question["scope"])
+                and wording != previous.get("question_text", question["question_text"])
+                and await infer_maintenance_scope(session, wording) != question["scope"]):
+            raise KnowledgeQaError("此次修订改变了适用范围，请另建一条问答")
         payload = {
             "question_text": wording, "answer_text": answer_text.strip(), "change_note": change_note.strip(),
             "base_version": expected_version,
@@ -432,7 +446,10 @@ async def search_question_sources(session: AsyncSession, question: str, scope: d
                 continue
             if a_only_question(f"{source_scope['model_name']} {row['question_text']}"):
                 continue
-            if any(filters.get(field) and filters[field] != source_scope[field] for field in scope_fields):
+            if is_general_scope(source_scope):
+                if not scopes_overlap(source_scope, filters):
+                    continue
+            elif any(filters.get(field) and filters[field] != source_scope[field] for field in scope_fields):
                 continue
             score = max(question_similarity(question, row['question_text']),
                         question_similarity(question, row['phrasing_text'] or ''))
@@ -460,6 +477,21 @@ async def ask_question(session: AsyncSession, question_text: str, *, scope: dict
                 "answer": None, "candidates": [], "scope": scope if not record_unanswered else None,
                 "missing_fields": missing_scope_fields(scope)}
         if not record_unanswered:
+            filters = await resolve_search_scope(session, scope)
+            general_matches = {}
+            if await scope_schema_ready(session):
+                for row in await _published_candidates(session, None):
+                    if not any(_general_question_key(cleaned) == _general_question_key(text_value)
+                               for text_value in (row["question_text"], row["phrasing_text"]) if text_value):
+                        continue
+                    candidate = stored_scope(row["scope_key"])
+                    if is_general_scope(candidate) and general_scope_covers(candidate, filters):
+                        general_matches[row["question_id"]] = row["answer_text"]
+            if general_matches and len(set(general_matches.values())) == 1:
+                item = await get_question(session, min(general_matches))
+                return dict(result, status="answered", question_id=item["id"], question=item["question_text"],
+                            display_question_text=item["display_question_text"], match_type="exact", similarity=1,
+                            answer=item["answer"], matched_scope=item["scope"])
             result.update(await search_question_sources(session, cleaned, scope))
         return result
     query_scope_key = scope_key(resolved_scope)
@@ -498,7 +530,10 @@ async def ask_question(session: AsyncSession, question_text: str, *, scope: dict
         for variant_text, variant_normalized in variants:
             if not variant_text:
                 continue
-            exact = normalized == variant_normalized
+            exact = normalized == variant_normalized or (
+                is_general_scope(stored_scope(candidate["scope_key"]))
+                and _general_question_key(cleaned) == _general_question_key(variant_text)
+            )
             score = 1.0 if exact else max(question_similarity(cleaned, variant_text), question_similarity(comparison_query, variant_text))
             if score > best_score:
                 best_question_id = int(candidate["question_id"])
@@ -743,7 +778,8 @@ async def validate_publication_scope(
         ), {"id": question_id})
         wording.update(row.normalized_phrasing for row in observed)
     owners = await session.execute(text("""
-        SELECT q.normalized_question,a.answer_text,a.review_status,p.normalized_phrasing
+        SELECT q.normalized_question,q.question_text,q.scope_key,a.answer_text,a.review_status,
+               p.normalized_phrasing,p.phrasing_text
         FROM knowledge_questions q
         LEFT JOIN knowledge_answers a ON a.question_id=q.id
         LEFT JOIN knowledge_question_phrasings p ON p.question_id=q.id
@@ -751,6 +787,8 @@ async def validate_publication_scope(
     """).bindparams(bindparam("keys", expanding=True)), {"keys": keys, "id": question_id or -1})
     for owner in owners:
         same_question = owner.normalized_question == normalized
+        if is_general_scope(scope) or is_general_scope(stored_scope(owner.scope_key)):
+            same_question = same_question or _general_question_key(owner.question_text) == _general_question_key(question_text)
         if same_question and owner.review_status == "published" and owner.answer_text != answer_text.strip():
             raise KnowledgeQaError("适用范围内已有不同的已发布答案，请先核对或修订")
         if not same_question and (owner.normalized_question in wording or owner.normalized_phrasing in wording):
@@ -839,6 +877,8 @@ async def publish_answer(
         alias_questions=[alias for alias, _ in unique_aliases])
 
     resolved_citations: list[dict] = []
+    if citations and is_general_scope(question["scope"]):
+        raise KnowledgeQaError("通用问答的资料需能证明整个适用范围。当前引用仅按具体市场、机型和版本核验，请按明确范围录入有引用的问答")
     if citations and not await document_model_identity_unique(session, question["scope"]):
         raise KnowledgeQaError("同市场存在同名完整机型，资料尚无唯一机型对应，不能作为此答案依据")
     for index, citation in enumerate(citations):

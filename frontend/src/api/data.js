@@ -191,6 +191,7 @@ export const askKnowledgeQuestion = (data) => api.post('/knowledge/questions/ask
 export const getKnowledgeQuestions = (params) => api.get('/knowledge/questions', { params })
 export const getKnowledgeQuestion = (id) => api.get(`/knowledge/questions/${id}`)
 export const getKnowledgeConfigurationIssues = () => api.get('/knowledge/questions/configuration-issues')
+export const previewKnowledgeDraftScope = question => api.post('/knowledge/questions/draft-scope', { question_text: question })
 export const createKnowledgeDraft = data => api.post('/knowledge/questions/draft', data)
 export const deleteKnowledgePendingQuestion = (row) => api.delete(`/knowledge/questions/${row.id}`, { data: {
   expected_question: row.question_text,

@@ -1,6 +1,6 @@
 <template>
   <div class="knowledge-page">
-    <el-tabs v-model="activeTab" class="knowledge-tabs">
+    <el-tabs v-model="activeTab" class="knowledge-tabs" @tab-change="onKnowledgeTabChange">
       <el-tab-pane label="问答查询" name="qa">
         <section class="qa-ask-panel">
           <div class="qa-ask-heading">
@@ -63,6 +63,7 @@
             <span class="qa-question-text">{{ questionDisplayText(qaResult) }}</span>
           </div>
           <p v-if="qaResult.scope && knowledgeScopeLabel(qaResult.scope)" class="qa-scope-note">筛选范围 {{ knowledgeScopeLabel(qaResult.scope) }}</p>
+          <p v-if="qaResult.matched_scope?.applicability === 'general' && !qaResult.answer?.condition_label && !qaResult.answer_condition_notice" class="qa-scope-note">答案适用范围 {{ knowledgeScopeLabel(qaResult.matched_scope) }}</p>
           <template v-if="qaResult.configuration_answers?.length">
             <KnowledgeConfigurationAnswer v-for="(result, index) in qaResult.configuration_answers"
               :key="result.revision_id || index" :result="result" />
@@ -72,6 +73,7 @@
               type="warning" :closable="false" show-icon />
             <KnowledgeAnswerBody class="qa-answer-text" :text="answerDisplayText(qaResult.answer)" />
             <div class="answer-meta">
+              <span v-if="qaResult.answer.condition_label">本次答案 {{ qaResult.answer.condition_label }}</span>
               <span>版本 v{{ qaResult.answer.version }}</span>
               <span v-if="qaResult.matched_scope?.country">答案来源国家 {{ qaResult.matched_scope.country }}</span>
               <span v-if="qaResult.answer.change_note">{{ qaResult.answer.change_note }}</span>
@@ -94,6 +96,7 @@
               <span v-else class="empty-text">本答案由产品负责人确认，暂未绑定原文位置</span>
             </details>
           </template>
+          <p v-else-if="qaResult.answer_condition_notice" class="qa-pending-text">{{ qaResult.answer_condition_notice }}</p>
           <template v-else-if="qaResult.status === 'needs_clarification'">
             <p class="qa-pending-text">暂无可直接返回的结果。查询具体配置时可补充 {{ (qaResult.missing_fields || []).map(field => scopeFieldLabels[field]).filter(Boolean).join("、") || "查询范围" }}。</p>
           </template>
@@ -169,8 +172,13 @@
           <KnowledgeHistoryTrace :trace="qaResult.history_trace" />
         </details>
 
-        <section class="qa-queue">
+      </el-tab-pane>
+
+      <el-tab-pane label="问答维护" name="maintenance">
+        <section class="qa-queue" aria-label="问答维护">
+
           <div class="qa-table-toolbar">
+            <el-button size="small" type="primary" :icon="Plus" @click="openNewQuestion()">新增问答</el-button>
             <el-radio-group v-model="qaStatus" size="small" aria-label="问答发布状态" @change="searchQaQuestions">
               <el-radio-button value="draft">草稿</el-radio-button>
               <el-radio-button value="unanswered">待补答案</el-radio-button>
@@ -179,7 +187,7 @@
             </el-radio-group>
             <el-select v-if="qaStatus !== 'judgement'" v-model="qaQueueMode" size="small" aria-label="维护范围" style="width: 136px" @change="searchQaQuestions">
               <el-option label="全部范围" value="all" />
-              <el-option label="当前查询范围" value="selected" />
+              <el-option :label="queueScope ? '当前查询范围' : '当前查询范围（未设定）'" value="selected" :disabled="!queueScope && qaQueueMode !== 'selected'" />
               <el-option label="历史范围待核实" value="legacy" />
             </el-select>
             <el-input v-model="qaSearch" size="small" clearable placeholder="搜索问题" aria-label="搜索问答问题" @keyup.enter="searchQaQuestions" @clear="searchQaQuestions" />
@@ -189,6 +197,9 @@
             <span class="qa-total">共 {{ qaStatus === 'judgement' ? visibleDecisions.length : qaTotal }} 条</span>
             <TableColumnSettings v-if="qaStatus !== 'judgement'" :model-value="qaColumnLayout" :defaults="QA_COLUMNS" @update:model-value="applyQaColumnLayout" />
           </div>
+          <p v-if="qaStatus !== 'judgement' && qaQueueMode === 'selected'" class="qa-scope-note">
+            {{ queueScope ? knowledgeScopeLabel({ ...queueScope, model_name: qaModels.find(model => model.id === queueScope.product_model_id)?.name }) : '请在问答查询中设定完整范围，或切换为全部范围。' }}
+          </p>
           <div v-if="qaStatus === 'judgement'" v-loading="qaListLoading">
             <el-table :data="visibleDecisions" size="small" border row-key="root_key" empty-text="当前没有需要你判断的事项">
               <el-table-column label="待决事项" prop="detail" min-width="330" />
@@ -240,7 +251,7 @@
             <el-table-column label="操作" width="160" fixed="right" align="center">
               <template #default="{ row }">
                 <el-button v-if="row.answer && row.answer.review_status !== 'draft'" size="small" type="primary" link @click="openAnswerReview(row)">核对</el-button>
-                <el-button v-if="row.scope || !row.answer || row.answer.review_status === 'draft'" size="small" type="primary" link @click="openAnswerDialog(row)">{{ row.answer ? '修订' : '回答' }}</el-button>
+                <el-button v-if="row.scope || !row.answer || row.answer.review_status === 'draft'" size="small" type="primary" link @click="openAnswerDialog(row)">{{ row.answer || row.draft ? '修订' : '回答' }}</el-button>
                 <el-button v-if="row.answer || row.draft" size="small" link @click="showHistory(row)">记录</el-button>
                 <el-button v-if="canDeletePendingQuestion(row)" data-testid="knowledge-delete-pending" size="small" link type="danger"
                   :loading="deletingQuestionId === row.id" :disabled="deletingQuestionId !== null" @click="removePendingQuestion(row)">删除</el-button>
@@ -259,10 +270,11 @@
 
     <el-dialog
       v-model="answerDialogVisible"
-      title="修订答案草稿"
+      :title="answerForm.manual_entry ? '新增问答' : '修订答案草稿'"
       :before-close="requestAnswerClose"
       class="knowledge-draft-dialog" top="4vh" width="min(900px, 94vw)"
       destroy-on-close
+      @opened="focusNewQuestion"
     >
       <el-alert
         v-if="qaReviewNotice(answerForm.review_status) || answerForm.source_changed"
@@ -274,26 +286,35 @@
       />
       <p v-if="answerForm.previous_change_note" class="answer-previous-change">上次变更说明：{{ answerForm.previous_change_note }}</p>
       <el-form label-position="top" :disabled="answerSaving">
-        <el-form-item label="问题">
-          <el-input v-model="answerForm.question_text" maxlength="500" show-word-limit aria-label="问题" />
+        <el-form-item label="问题" required>
+          <el-input ref="answerQuestionInput" v-model="answerForm.question_text" maxlength="500" show-word-limit aria-label="问题" />
           <span v-if="answerForm.display_question_text && answerForm.display_question_text !== answerForm.question_text">{{ questionDisplayText(answerForm) }}</span>
         </el-form-item>
-        <el-form-item label="适用范围">
+        <el-form-item v-if="answerForm.manual_entry" label="适用范围">
+          <div class="qa-entry-scope" aria-live="polite">
+            <span>需要限定时直接写进问题，例如「国内 VINNO 10 1.14.80 支持某功能吗？」</span>
+            <strong v-if="entryScopeForQuestion">{{ knowledgeScopeLabel(entryScopeForQuestion.scope) }}</strong>
+            <span v-else-if="entryScopeError" class="qa-entry-scope-error">{{ entryScopeError }}</span>
+            <span v-else-if="answerForm.question_text.trim().length >= 2">正在识别适用范围…</span>
+            <span v-else>省略市场、机型或版本，表示该维度不区分。</span>
+          </div>
+        </el-form-item>
+        <el-form-item v-else label="适用范围">
           <span>{{ knowledgeScopeLabel(answerForm.scope || answerForm.intake?.scope) || '范围待核实' }}</span>
           <p v-if="answerForm.intake?.missing_material">缺件 {{ answerForm.intake.missing_material }}</p>
         </el-form-item>
         <el-form-item label="草稿答案" required>
-          <el-input v-model="answerForm.answer_text" type="textarea" :rows="5" maxlength="20000" show-word-limit />
+          <el-input v-model="answerForm.answer_text" aria-label="草稿答案" type="textarea" :rows="5" maxlength="20000" show-word-limit />
           <div class="answer-edit-tools">
             <el-button size="small" @click="insertAnswerTable">插入表格模板</el-button>
             <el-button size="small" :aria-expanded="answerPreviewVisible" @click="answerPreviewVisible = !answerPreviewVisible">
               {{ answerPreviewVisible ? '收起预览' : '预览答案' }}
             </el-button>
-            <span>第一段写直接答案，空一行后补详情。表格用竖线分隔列。</span>
+            <span>分市场时可写「国内支持，海外不支持」。分版本时可按版本分别写结论。</span>
           </div>
           <KnowledgeAnswerBody v-if="answerPreviewVisible" class="answer-editor-preview" :text="answerForm.answer_text" />
         </el-form-item>
-        <el-form-item v-if="answerForm.scope" label="相似问法 / 曾用问题">
+        <el-form-item v-if="answerForm.scope || answerForm.manual_entry" label="相似问法 / 曾用问题">
           <el-input
             v-model="answerForm.alias_text"
             type="textarea"
@@ -323,7 +344,7 @@
         <el-form-item v-else-if="answerForm.review_status === 'draft' && answerForm.original_citations.length" label="原有引用">
           <KnowledgeDraftCitations :question-id="answerForm.question_id" :version="answerForm.version" :citations="answerForm.original_citations" />
         </el-form-item>
-        <el-form-item v-if="answerForm.scope" label="答案依据">
+        <el-form-item v-if="answerForm.scope || answerForm.manual_entry" label="答案依据">
           <div class="citation-editor">
             <div v-for="(citation, index) in answerForm.citations" :key="index" class="citation-editor-row">
               <el-select v-model="citation.document_id" filterable placeholder="选择原始资料">
@@ -346,8 +367,9 @@
       </el-form>
       <template #footer>
         <el-button :disabled="answerSaving" @click="requestAnswerClose()">取消</el-button>
-        <el-button :loading="answerSaving" @click="saveAnswer">保存草稿</el-button>
-        <el-button type="primary" :loading="answerSaving"
+        <el-button v-if="answerForm.manual_entry" :disabled="answerSaving || !entryScopeForQuestion" @click="saveAnswer(true)">保存并继续录入</el-button>
+        <el-button :type="answerForm.manual_entry ? 'primary' : 'default'" :loading="answerSaving" :disabled="answerForm.manual_entry && !entryScopeForQuestion" @click="saveAnswer()">保存草稿</el-button>
+        <el-button v-if="!answerForm.manual_entry" type="primary" :loading="answerSaving"
           :disabled="!answerForm.scope || !answerForm.draft_revision || answerDirty" @click="publishSavedAnswer">发布草稿</el-button>
       </template>
     </el-dialog>
@@ -393,6 +415,7 @@ import { loadColumnLayout, saveColumnLayout, normalizeColumnLayout } from '../ut
 import {
   askKnowledgeQuestion,
   createKnowledgeDraft,
+  previewKnowledgeDraftScope,
   getKnowledgeQuestion,
   getKnowledgeConfigurationIssues,
   getKnowledgeAnswerHistory,
@@ -424,9 +447,14 @@ watch(() => route.query.tab, (tab) => {
   } else if (tab === 'documents') {
     router.replace({ path: '/release', query: { tab: 'documents' } })
   } else {
-    activeTab.value = ['qa', 'history', 'parameters', 'feature-detail'].includes(tab) ? tab : 'qa'
+    activeTab.value = ['qa', 'maintenance', 'history', 'parameters', 'feature-detail'].includes(tab) ? tab : 'qa'
   }
 }, { immediate: true })
+const onKnowledgeTabChange = tab => {
+  if (route.query.tab === 'maintenance' || tab === 'maintenance') {
+    router.replace({ query: { ...route.query, tab: tab === 'qa' ? undefined : tab } })
+  }
+}
 const documents = ref([])
 
 const qaQuestion = ref('')
@@ -435,9 +463,10 @@ const qaModels = ref([])
 const qaModelsLoading = ref(false)
 const qaModelsError = ref(false)
 const qaQueueMode = ref('all')
-const qaAvailableModels = computed(() => qaModels.value.filter(model => (
-  !qaScope.market || model.series_name.endsWith(qaScope.market === 'domestic' ? '-China' : '-Oversea')
-)))
+const modelsForMarket = market => qaModels.value.filter(model => (
+  !market || model.series_name.endsWith(market === 'domestic' ? '-China' : '-Oversea')
+))
+const qaAvailableModels = computed(() => modelsForMarket(qaScope.market))
 const loadQaModels = async () => {
   qaModelsLoading.value = true
   qaModelsError.value = false
@@ -516,6 +545,8 @@ const updateQaTableHeight = () => { if (qaTableArea.value) qaTableHeight.value =
 let qaResizeObserver
 const answerDialogVisible = ref(false)
 const answerSaving = ref(false)
+const answerQuestionInput = ref(null)
+const focusNewQuestion = () => { if (answerForm.value.manual_entry) answerQuestionInput.value?.focus() }
 const answerHistory = ref([])
 const answerCandidates = ref([])
 const candidateLoading = ref(false)
@@ -532,6 +563,26 @@ const answerForm = ref({
   original_citations: [],
   saved_citations: [],
   change_note: ''
+})
+
+const entryScopePreview = ref(null)
+const entryScopeError = ref('')
+const entryScopeForQuestion = computed(() =>
+  entryScopePreview.value?.question === answerForm.value.question_text.trim() ? entryScopePreview.value : null)
+watch(() => answerDialogVisible.value && answerForm.value.manual_entry ? answerForm.value.question_text.trim() : '', (question, _, onCleanup) => {
+  entryScopePreview.value = null
+  entryScopeError.value = ''
+  if (question.length < 2) return
+  let cancelled = false
+  const timer = setTimeout(async () => {
+    try {
+      const scope = await previewKnowledgeDraftScope(question)
+      if (!cancelled) entryScopePreview.value = { question, scope }
+    } catch (error) {
+      if (!cancelled) entryScopeError.value = error?.response?.data?.detail || '范围识别暂不可用，请重试'
+    }
+  }, 250)
+  onCleanup(() => { cancelled = true; clearTimeout(timer) })
 })
 
 const loadDocuments = async () => {
@@ -595,8 +646,9 @@ const askQuestion = async () => {
   }
 }
 
+const queueScope = computed(() => knowledgeScopePayload(qaScope))
 const qaWorkbookFilters = computed(() => {
-  const scope = knowledgeScopePayload(qaScope)
+  const scope = queueScope.value
   const mode = qaQueueMode.value
   if (mode === 'selected' && !scope) return null
   return {
@@ -674,18 +726,19 @@ const citationInput = citation => ({
   excerpt: citation.excerpt || ''
 })
 const answerFormState = form => JSON.stringify([
-  form.question_text, form.answer_text, form.alias_text, form.citations, form.change_note
+  form.question_text, form.answer_text, form.alias_text, form.citations, form.change_note, form.scope
 ])
 const savedAnswerFormState = ref('')
 const answerDirty = computed(() => answerFormState(answerForm.value) !== savedAnswerFormState.value)
 
-const openAnswerDialog = async (question) => {
+const openAnswerDialog = async (question, { manualEntry = false } = {}) => {
   const dialogSession = ++answerDialogSessionId
   answerSaving.value = false
   answerPreviewVisible.value = false
   const draft = question.draft
   answerForm.value = {
     question_id: question.id,
+    manual_entry: manualEntry,
     question_text: draft?.question_text ?? question.question_text,
     display_question_text: question.display_question_text,
     scope: question.scope || null,
@@ -700,7 +753,7 @@ const openAnswerDialog = async (question) => {
     citations: (draft?.citations ?? question.answer?.citations ?? []).map(citationInput),
     original_citations: question.answer?.citations || [],
     saved_citations: draftSourceCitations(draft),
-    change_note: draft?.change_note || ''
+    change_note: draft?.change_note || (manualEntry ? '首次录入问答' : '')
   }
   savedAnswerFormState.value = answerFormState(answerForm.value)
   answerDialogVisible.value = true
@@ -718,6 +771,8 @@ const openAnswerDialog = async (question) => {
     if (dialogSession === answerDialogSessionId) candidateLoading.value = false
   }
 }
+
+const openNewQuestion = () => openAnswerDialog({ question_text: '' }, { manualEntry: true })
 
 const addCitation = () => answerForm.value.citations.push({ document_id: null, source_ref: '', excerpt: '' })
 const removeCitation = (index) => answerForm.value.citations.splice(index, 1)
@@ -770,11 +825,16 @@ const requestAnswerClose = async (done = () => { answerDialogVisible.value = fal
   if (session === answerDialogSessionId && !answerSaving.value) done()
 }
 
-const saveAnswer = async () => {
+const saveAnswer = async (continueEntering = false) => {
   if (answerSaving.value) return
   const form = answerForm.value
   if (form.question_text.trim().length < 2 || !form.answer_text.trim() || !form.change_note.trim()) {
     ElMessage.warning('请填写问题、答案和变更说明')
+    return
+  }
+  const scope = form.question_id || form.manual_entry ? null : knowledgeScopePayload(form.scope || {})
+  if (!form.question_id && !form.manual_entry && !scope) {
+    ElMessage.warning('请为新问答选择市场和完整机型，并填写软件版本')
     return
   }
   if (form.citations.some(citation => !citation.document_id)) {
@@ -795,7 +855,8 @@ const saveAnswer = async () => {
     }
     const saved = form.question_id
       ? await reviseKnowledgeDraft(form.question_id, payload)
-      : await createKnowledgeDraft({ ...payload, scope: { ...knowledgeScopePayload(form.scope), country: form.scope?.country } })
+      : await createKnowledgeDraft({ ...payload, ...(form.manual_entry
+        ? { infer_scope: true } : { scope: { ...scope, country: form.scope?.country } }) })
     if (dialogSession === answerDialogSessionId) {
       form.question_id = saved.id ?? form.question_id
       form.draft_revision = saved.draft.revision
@@ -803,9 +864,23 @@ const saveAnswer = async () => {
       form.saved_citations = draftSourceCitations(saved.draft)
       savedAnswerFormState.value = answerFormState(form)
       qaStatus.value = 'draft'
+      if (form.manual_entry) {
+        qaQueueMode.value = 'all'
+        qaSearch.value = ''
+        qaPage.value = 1
+      }
       ElMessage.success('草稿已保存')
     }
     await loadQaQuestions()
+    if (dialogSession === answerDialogSessionId && form.manual_entry) {
+      if (continueEntering) {
+        await openNewQuestion()
+        await nextTick()
+        focusNewQuestion()
+      } else {
+        answerDialogVisible.value = false
+      }
+    }
   } catch (error) {
     if (dialogSession === answerDialogSessionId) ElMessage.error(error?.response?.data?.detail || '草稿保存失败')
   } finally {
@@ -855,6 +930,7 @@ watch(() => answerCandidates.value, () => citationViewer.value?.close(), { flush
 watch(activeTab, () => {
   citationViewer.value?.close()
   evidenceAnswer.value?.closeCitation()
+  if (activeTab.value === 'maintenance') nextTick(updateQaTableHeight)
 }, { flush: 'sync' })
 
 const useCandidate = (candidate) => {
@@ -891,6 +967,9 @@ onBeforeUnmount(() => { window.removeEventListener('resize', updateQaTableHeight
 .answer-edit-tools .el-button + .el-button { margin-left:0; }
 .answer-edit-tools span { font-size:12px; color:var(--el-text-color-secondary); }
 .answer-editor-preview { margin-top:8px; padding:8px; border:1px solid var(--el-border-color-light); box-sizing:border-box; }
+.qa-entry-scope { display: grid; gap: 2px; color: var(--el-text-color-secondary); line-height: 1.5; }
+.qa-entry-scope strong { color: var(--el-text-color-primary); }
+.qa-entry-scope-error { color: var(--el-color-danger); }
 .qa-table-toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 10px 0; }
 .qa-table-toolbar > .el-input { max-width: 300px; min-width: 160px; flex: 1; }
 .qa-table-toolbar > .el-button + .el-button { margin-left: 0; }

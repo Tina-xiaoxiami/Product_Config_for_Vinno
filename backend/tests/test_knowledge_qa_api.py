@@ -1027,3 +1027,107 @@ async def test_spreadsheet_citations_return_registered_header_exact_rows_and_hid
             assert not (await client.get(url)).json()["tables"]
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_question_maintenance_infers_only_written_scope_and_keeps_draft(tmp_path):
+    database = tmp_path / "maintenance-scope.db"
+    _create_qa_database(database)
+    client, engine = await _client_for(database)
+    try:
+        async with client:
+            base = "/api/knowledge/questions"
+            async def preview(question):
+                return await client.post(f"{base}/draft-scope", json={"question_text": question})
+
+            question = "VINNO 10 可以使用演示功能吗？"
+            result = await preview(question)
+            assert result.status_code == 200, result.text
+            scope = result.json()
+            assert scope["applicability"] == "general"
+            assert scope["market"] is None and scope["software_version"] is None
+            assert scope["model_name"] == "VINNO 10" and scope["product_model_id"] is None
+            explicit = (await preview("国外 VINNO 10 1.50.90 可以使用演示功能吗？")).json()
+            assert explicit["market"] == "overseas"
+            assert explicit["product_model_id"] == 903
+            assert explicit["software_version"] == "1.50.90"
+            assert "applicability" not in explicit
+            assert (await preview("国内 VINNO 10 支持演示功能吗？")).json()["software_version"] is None
+            assert (await preview("怎样查看测量帮助？")).json()["model_name"] is None
+            assert (await preview("VINNO 10 和 VINNO 10E 都支持吗？")).status_code == 422
+            assert (await preview("VINNO 999 支持吗？")).status_code == 422
+            assert (await preview("国外 VINNO 10E 支持吗？")).status_code == 422
+            assert (await preview("VINNO 10 1.14.80 和 1.14.82 均支持吗？")).status_code == 422
+
+            body = {"question_text": question, "infer_scope": True, "expected_version": 0,
+                    "answer_text": "可以使用演示功能。", "change_note": "首次录入"}
+            saved = await client.post(f"{base}/draft", json=body)
+            assert saved.status_code == 200, saved.text
+            item = saved.json()
+            assert item["scope"] == scope
+            assert item["asked_count"] == 0 and item["answer"] is None
+            draft = item["draft"]["revision"]
+            changed = await client.put(f"{base}/{item['id']}/draft-answer", json={
+                **body, "question_text": "国内 " + question, "expected_draft_revision": draft})
+            assert changed.status_code == 409
+            before = await client.post(f"{base}/ask", json={"question": question, "unified": True})
+            assert before.json()["status"] != "answered"
+            published = await client.put(f"{base}/{item['id']}/answer", json={"draft_revision": draft})
+            assert published.status_code == 200, published.text
+            for qualifier, selected in [("", None), ("国内 ", None), ("国外 ", None),
+                                        ("", TEST_QUERY_SCOPE), ("", {"market": "overseas", "product_model_id": 903, "software_version": "2.0.0"})]:
+                found = await client.post(f"{base}/ask", json={
+                    "question": qualifier + question, "unified": True, "scope": selected})
+                assert found.status_code == 200 and found.json()["status"] == "answered", found.text
+                assert found.json()["matched_scope"] == scope
+            alias = await client.post(f"{base}/ask", json={
+                "question": question.replace("VINNO 10", "V10"), "unified": True})
+            assert alias.json()["matched_scope"] == scope
+            narrow = await client.post(f"{base}/draft", json={
+                **body, "question_text": "国内 VINNO 10 1.14.80 可以使用演示功能吗？", "answer_text": "不支持。"})
+            assert narrow.status_code == 200, narrow.text
+            exclusion = await client.put(f"{base}/{narrow.json()['id']}/answer", json={
+                "draft_revision": narrow.json()["draft"]["revision"]})
+            assert exclusion.status_code == 422
+            assert "不同的已发布答案" in exclusion.json()["detail"]
+            other = await client.post(f"{base}/ask", json={
+                "question": question.replace("VINNO 10", "VINNO 10E"), "unified": True})
+            assert other.json()["status"] != "answered"
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_published_answer_projects_written_market_clauses(tmp_path):
+    database = tmp_path / "market-clauses.db"
+    _create_qa_database(database)
+    client, engine = await _client_for(database)
+    try:
+        async with client:
+            base = "/api/knowledge/questions"
+            question = "VINNO 10 支持演示功能吗？"
+            answer = "国内支持，海外不支持"
+            saved = await client.post(f"{base}/draft", json={
+                "infer_scope": True, "question_text": question, "answer_text": answer,
+                "expected_version": 0, "change_note": "验证分市场答复"})
+            assert saved.status_code == 200, saved.text
+            item = saved.json()
+            published = await client.put(f"{base}/{item['id']}/answer", json={"draft_revision": item["draft"]["revision"]})
+            assert published.status_code == 200, published.text
+            for prefix, scope, expected in [
+                ("", None, answer),
+                ("国内外 ", None, answer),
+                ("国内 ", None, "国内：支持"),
+                ("海外 ", None, "海外：不支持"),
+                ("", TEST_QUERY_SCOPE, "国内：支持"),
+                ("", {"market": "overseas"}, "海外：不支持"),
+            ]:
+                response = await client.post(f"{base}/ask", json={
+                    "question": prefix + question, "scope": scope, "unified": True})
+                assert response.status_code == 200, response.text
+                assert response.json()["status"] == "answered", response.text
+                assert response.json()["answer"]["answer_text"] == expected
+            loaded = await client.get(f"{base}/{item['id']}")
+            assert loaded.json()["answer"]["answer_text"] == answer
+    finally:
+        await engine.dispose()

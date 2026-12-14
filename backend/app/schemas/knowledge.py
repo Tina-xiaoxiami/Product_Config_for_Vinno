@@ -132,7 +132,12 @@ class KnowledgeDraftAnswerRevision(BaseModel):
 
 class KnowledgeNewDraft(KnowledgeDraftAnswerRevision):
     question_text: str = Field(min_length=2, max_length=500)
-    scope: KnowledgeQueryScope
+    scope: KnowledgeQueryScope | None = None
+    infer_scope: bool = False
+
+
+class KnowledgeDraftScopePreview(BaseModel):
+    question_text: str = Field(min_length=2, max_length=500)
 
 
 class KnowledgeAnswerPublish(BaseModel):
@@ -162,6 +167,7 @@ class KnowledgeAnswerItem(BaseModel):
     change_note: str | None = None
     updated_at: str
     basis_changed: bool = False
+    condition_label: str | None = None
     citations: list[KnowledgeAnswerCitationItem] = Field(default_factory=list)
 
 
@@ -270,6 +276,7 @@ class KnowledgeQuestionResult(BaseModel):
     parameter_topics: list[KnowledgeParameterTopicCandidate] = Field(default_factory=list)
     scope: dict | None = None
     matched_scope: dict | None = None
+    answer_condition_notice: str | None = None
     missing_fields: list[str] = Field(default_factory=list)
 
 

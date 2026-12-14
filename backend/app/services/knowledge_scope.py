@@ -37,11 +37,62 @@ def scope_key(scope: dict | None) -> str:
     return json.dumps(scope, ensure_ascii=False, sort_keys=True, separators=(",", ":")) if scope else ""
 
 
+def is_general_scope(scope: dict) -> bool:
+    return scope.get("applicability") == "general"
+
+
+def _model_key(name):
+    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", name or "")).casefold()
+
+
+def scopes_overlap(left: dict, right: dict) -> bool:
+    for name in ("country", "market", "software_version"):
+        if left.get(name) and right.get(name) and left[name] != right[name]:
+            return False
+    if left.get("product_model_id") and right.get("product_model_id"):
+        return left["product_model_id"] == right["product_model_id"]
+    names = [_model_key(scope.get("model_name")) for scope in (left, right)]
+    return not all(names) or names[0] == names[1]
+
+
+def general_scope_covers(stored: dict, requested: dict) -> bool:
+    return scopes_overlap(stored, requested) and all(
+        not stored.get(name) or requested.get(name)
+        for name in ("country", "market", "model_name", "software_version")
+    )
+
+
+def _validate_general_scope(scope: dict) -> None:
+    if set(scope) != STORED_FIELDS | {"applicability"} or not missing_scope_fields(scope):
+        raise ValueError("invalid general scope")
+    market, model, version = (scope[name] for name in REQUIRED_SCOPE_FIELDS)
+    if market not in (None, "domestic", "overseas") or scope["country"] is not None:
+        raise ValueError("invalid market")
+    if version is not None and (not isinstance(version, str)
+            or not re.fullmatch(r"\d+(?:\.\d+){1,3}", version) or len(version) > 80
+            or version != ".".join(str(int(part)) for part in version.split("."))):
+        raise ValueError("invalid version")
+    name, series = scope["model_name"], scope["series_name"]
+    if name is not None and (not isinstance(name, str) or not name.strip()):
+        raise ValueError("invalid model name")
+    if model is not None:
+        if type(model) is not int or model <= 0 or not name or not isinstance(series, str):
+            raise ValueError("invalid model identity")
+        _check_series_market(series, market)
+    elif series is not None or (market and name):
+        raise ValueError("incomplete market model identity")
+
+
 def stored_scope(key: str) -> dict | None:
     if not key:
         return None
     try:
         scope = json.loads(key)
+        if isinstance(scope, dict) and is_general_scope(scope):
+            _validate_general_scope(scope)
+            if scope_key(scope) != key:
+                raise ValueError("noncanonical stored scope")
+            return scope
         if not isinstance(scope, dict) or set(scope) != STORED_FIELDS or missing_scope_fields(scope):
             raise ValueError("invalid stored scope")
         values = _normalized_values(scope)
@@ -78,8 +129,6 @@ async def compatible_scope_keys(session: AsyncSession, scope: dict, *, overlap: 
     owners because their applicability overlaps every country in that market.
     """
     key = scope_key(scope)
-    if scope["country"] is not None and not overlap:
-        return [key]
     keys = {key}
     rows = await session.execute(text("SELECT DISTINCT scope_key FROM knowledge_questions WHERE scope_key != ''"))
     for row in rows:
@@ -87,9 +136,17 @@ async def compatible_scope_keys(session: AsyncSession, scope: dict, *, overlap: 
             candidate = stored_scope(row.scope_key)
         except KnowledgeScopeError:
             continue
-        if not candidate or any(candidate[name] != scope[name] for name in STORED_FIELDS - {"country"}):
+        if not candidate:
             continue
-        if scope["country"] is None or candidate["country"] in {None, scope["country"]}:
+        if is_general_scope(candidate) or is_general_scope(scope):
+            compatible = scopes_overlap(candidate, scope) if overlap else (
+                is_general_scope(candidate) and general_scope_covers(candidate, scope))
+        else:
+            compatible = all(candidate[name] == scope[name] for name in STORED_FIELDS - {"country"}) and (
+                scope["country"] is None or candidate["country"] == scope["country"]
+                or (overlap and candidate["country"] is None)
+            )
+        if compatible:
             keys.add(row.scope_key)
     return sorted(keys)
 
@@ -140,13 +197,26 @@ async def resolve_search_scope(session: AsyncSession, supplied: dict | None) -> 
     return scope
 
 
-async def infer_question_scope(session: AsyncSession, question: str, supplied: dict | None) -> dict:
+def mentioned_markets(question: str) -> set[str]:
+    query = unicodedata.normalize("NFKC", question).casefold()
+    if re.search(r"国内外|所有市场|各市场", query):
+        return {"domestic", "overseas"}
+    return {market for market, pattern in (
+        ("domestic", r"国内|中国区|\bchina\b"),
+        ("overseas", r"海外|国外|\boverseas?\b"),
+    ) if re.search(pattern, query)}
+
+
+async def infer_question_scope(session: AsyncSession, question: str, supplied: dict | None, *, for_entry: bool = False) -> dict:
     scope = {key: value for key, value in (supplied or {}).items() if value}
     query = unicodedata.normalize("NFKC", question).casefold()
-    markets = {market for market, pattern in (
-        ("domestic", r"国内|中国区|\bchina\b"), ("overseas", r"海外|国外|\boverseas?\b"),
-    ) if re.search(pattern, query)}
+    market_text = re.sub(r"国内\s*(?:(?:和|及|与|/|、)\s*)?(?:国?外|海外)(?:市场)?(?:均|都|通用|适用)?|所有市场|各市场", "", query) if for_entry else query
+    markets = mentioned_markets(market_text)
     versions = set(re.findall(r"(?<![\d.])\d+(?:\.\d+){2,3}(?![\d.])", query))
+    if for_entry:
+        versions.update(re.findall(r"(?:软件版本|版本|\bver\s*|\bv)\s*(\d+\.\d+)(?![\d.])", query))
+        if len(markets) > 1 or len(versions) > 1:
+            raise KnowledgeScopeError("问题里有多个市场或版本限定，请拆成不同问答，或明确写出通用范围")
     if len(markets) == 1:
         if scope.get("market") and scope["market"] not in markets:
             raise KnowledgeScopeError("问题中的市场与所选市场不同，请核对查询范围")
@@ -160,20 +230,45 @@ async def infer_question_scope(session: AsyncSession, question: str, supplied: d
         JOIN product_series s ON s.id=p.series_id
     """))).mappings().all()
     matched = []
+    located = []
     for model in records:
         market = {"china": "domestic", "oversea": "overseas"}.get(model["series_name"].rsplit("-", 1)[-1].casefold())
-        if not market or scope.get("market", market) != market:
+        if not market or (not for_entry and scope.get("market", market) != market):
             continue
-        if scope.get("product_model_id") == model["id"]:
+        if not for_entry and scope.get("product_model_id") == model["id"]:
             scope.setdefault("market", market)
         name = unicodedata.normalize("NFKC", model["name"]).strip().casefold()
         parts = re.split(r"\s+", name)
         pattern = r"\s*".join(map(re.escape, parts))
-        short = re.fullmatch(r"vinno\s+(\d[\w-]*)", name)
+        short = re.fullmatch(r"vinno\s*(\d[\w-]*)", name)
         if short:
             pattern = rf"(?:{pattern}|v{re.escape(short[1])})"
-        if re.search(rf"(?<![a-z0-9_]){pattern}(?![a-z0-9_])", query):
+        matches = list(re.finditer(rf"(?<![a-z0-9_]){pattern}(?![a-z0-9_])", query))
+        if matches:
             matched.append((len(name), model["id"], market))
+            if for_entry:
+                located.extend((match.span(), model, market) for match in matches)
+    if for_entry:
+        distinct = [
+            (model, market) for span, model, market in located
+            if not any(other != span and other[0] <= span[0] and other[1] >= span[1]
+                       for other, _, _ in located)
+        ]
+        names = {_model_key(model["name"]) for model, _ in distinct}
+        if len(names) > 1:
+            raise KnowledgeScopeError("问题里有多个完整机型，请按机型分别录入")
+        if not names and re.search(r"(?<![a-z0-9])(?:vinno\s*\d+|v\d+[a-z]*)(?![a-z0-9])", query):
+            raise KnowledgeScopeError("未识别出问题中的机型，请使用目录里的完整机型名称")
+        if distinct:
+            applicable = {model['id']: model for model, market in distinct if market == scope.get("market")}
+            if scope.get("market"):
+                if len(applicable) != 1:
+                    raise KnowledgeScopeError("该市场下的机型无法唯一确定，请核对完整机型")
+                model = next(iter(applicable.values()))
+                scope.update(product_model_id=model["id"], model_name=model["name"], series_name=model["series_name"])
+            else:
+                scope["model_name"] = min(model["name"] for model, _ in distinct)
+        return scope
     if matched:
         maximum = max(match[0] for match in matched)
         best = [match for match in matched if match[0] == maximum]
@@ -187,6 +282,21 @@ async def infer_question_scope(session: AsyncSession, question: str, supplied: d
             names = {model['name'] for model in records if model['id'] in {match[1] for match in best}}
             if len(names) == 1:
                 scope['model_name'] = names.pop()
+    return scope
+
+
+async def infer_maintenance_scope(session: AsyncSession, question: str) -> dict:
+    if not await scope_schema_ready(session):
+        raise KnowledgeScopeUnavailable("请先迁移知识库范围结构")
+    inferred = await infer_question_scope(session, question, None, for_entry=True)
+    if not missing_scope_fields(inferred):
+        return await resolve_query_scope(session, inferred)
+    version = inferred.get("software_version")
+    if version:
+        inferred["software_version"] = ".".join(str(int(part)) for part in version.split("."))
+    scope = {name: inferred.get(name) for name in STORED_FIELDS}
+    scope["applicability"] = "general"
+    _validate_general_scope(scope)
     return scope
 
 
