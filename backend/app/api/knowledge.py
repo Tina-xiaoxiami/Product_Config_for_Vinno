@@ -20,7 +20,8 @@ from app.services.knowledge_answer_review import (
     KnowledgeAnswerReviewError, KnowledgeAnswerReviewConflict,
     KnowledgeAnswerReviewUnavailable, review_answer,
 )
-from app.services.knowledge_scope import KnowledgeScopeError, KnowledgeScopeUnavailable, a_only_question, infer_maintenance_scope, infer_question_scope, resolve_query_scope
+from app.services.knowledge_answer_conditions import apply_answer_conditions
+from app.services.knowledge_scope import KnowledgeScopeError, KnowledgeScopeUnavailable, a_only_question, infer_maintenance_scope, infer_question_scope, mentioned_markets, resolve_query_scope
 from app.services.knowledge_workbook import (MAX_UPLOAD_BYTES, XLSX_MEDIA_TYPE, KnowledgeWorkbookConflict,
     KnowledgeWorkbookError, apply_workbook, build_workbook, export_workbook, parse_workbook, preview_workbook)
 from app.schemas.knowledge import (
@@ -215,6 +216,8 @@ async def ask_knowledge_question(
 ):
     try:
         scope = data.scope.model_dump() if data.scope else None
+        markets = mentioned_markets(data.question)
+        requested_market = (scope or {}).get("market") or (next(iter(markets)) if len(markets) == 1 else None)
         if data.unified:
             if a_only_question(data.question):
                 return KnowledgeQuestionResult(status="outside_scope", question=data.question, match_type="none", similarity=0)
@@ -222,7 +225,8 @@ async def ask_knowledge_question(
             if is_release_mention_question(data.question):
                 evidence = await search_question_sources(db, data.question, scope)
                 return KnowledgeQuestionResult(question=data.question, match_type="none", similarity=0,
-                                               **{**evidence, 'status': 'search'})
+                                               **apply_answer_conditions({**evidence, 'status': 'search'},
+                                                   market=requested_market, version=scope.get("software_version")))
             reviewed = await reviewed_answer(
                 db, data.question, scope, configuration_version_id=data.configuration_version_id,
             )
@@ -230,7 +234,8 @@ async def ask_knowledge_question(
                 answered = reviewed["status"] == "configuration"
                 if not answered:
                     evidence = await search_question_sources(db, data.question, scope)
-                    reviewed.update(evidence)
+                    reviewed.update(apply_answer_conditions(evidence, market=requested_market,
+                                                            version=scope.get("software_version")))
                 return KnowledgeQuestionResult(
                     question=data.question, match_type="exact" if answered else "none",
                     similarity=1 if answered else 0, **reviewed,
@@ -247,7 +252,8 @@ async def ask_knowledge_question(
             )
         result = await ask_question(db, data.question, scope=scope, record_unanswered=not data.unified)
         result['parameter_topics'] = topics
-        return KnowledgeQuestionResult(**result)
+        return KnowledgeQuestionResult(**apply_answer_conditions(
+            result, market=requested_market, version=(scope or {}).get("software_version")))
     except (KnowledgeQaError, KnowledgeScopeError) as exc:
         await db.rollback()
         raise HTTPException(status_code=503 if isinstance(exc, KnowledgeScopeUnavailable) else 422, detail=str(exc)) from exc

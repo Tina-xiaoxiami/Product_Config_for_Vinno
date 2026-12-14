@@ -63,7 +63,7 @@
             <span class="qa-question-text">{{ questionDisplayText(qaResult) }}</span>
           </div>
           <p v-if="qaResult.scope && knowledgeScopeLabel(qaResult.scope)" class="qa-scope-note">筛选范围 {{ knowledgeScopeLabel(qaResult.scope) }}</p>
-          <p v-if="qaResult.matched_scope?.applicability === 'general'" class="qa-scope-note">答案适用范围 {{ knowledgeScopeLabel(qaResult.matched_scope) }}</p>
+          <p v-if="qaResult.matched_scope?.applicability === 'general' && !qaResult.answer?.condition_label && !qaResult.answer_condition_notice" class="qa-scope-note">答案适用范围 {{ knowledgeScopeLabel(qaResult.matched_scope) }}</p>
           <template v-if="qaResult.configuration_answers?.length">
             <KnowledgeConfigurationAnswer v-for="(result, index) in qaResult.configuration_answers"
               :key="result.revision_id || index" :result="result" />
@@ -73,6 +73,7 @@
               type="warning" :closable="false" show-icon />
             <KnowledgeAnswerBody class="qa-answer-text" :text="answerDisplayText(qaResult.answer)" />
             <div class="answer-meta">
+              <span v-if="qaResult.answer.condition_label">本次答案 {{ qaResult.answer.condition_label }}</span>
               <span>版本 v{{ qaResult.answer.version }}</span>
               <span v-if="qaResult.matched_scope?.country">答案来源国家 {{ qaResult.matched_scope.country }}</span>
               <span v-if="qaResult.answer.change_note">{{ qaResult.answer.change_note }}</span>
@@ -95,6 +96,7 @@
               <span v-else class="empty-text">本答案由产品负责人确认，暂未绑定原文位置</span>
             </details>
           </template>
+          <p v-else-if="qaResult.answer_condition_notice" class="qa-pending-text">{{ qaResult.answer_condition_notice }}</p>
           <template v-else-if="qaResult.status === 'needs_clarification'">
             <p class="qa-pending-text">暂无可直接返回的结果。查询具体配置时可补充 {{ (qaResult.missing_fields || []).map(field => scopeFieldLabels[field]).filter(Boolean).join("、") || "查询范围" }}。</p>
           </template>
@@ -308,7 +310,7 @@
             <el-button size="small" :aria-expanded="answerPreviewVisible" @click="answerPreviewVisible = !answerPreviewVisible">
               {{ answerPreviewVisible ? '收起预览' : '预览答案' }}
             </el-button>
-            <span>第一段写直接答案，空一行后补详情。表格用竖线分隔列。</span>
+            <span>分市场时可写「国内支持，海外不支持」。分版本时可按版本分别写结论。</span>
           </div>
           <KnowledgeAnswerBody v-if="answerPreviewVisible" class="answer-editor-preview" :text="answerForm.answer_text" />
         </el-form-item>

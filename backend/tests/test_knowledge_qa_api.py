@@ -1095,3 +1095,39 @@ async def test_question_maintenance_infers_only_written_scope_and_keeps_draft(tm
             assert other.json()["status"] != "answered"
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_published_answer_projects_written_market_clauses(tmp_path):
+    database = tmp_path / "market-clauses.db"
+    _create_qa_database(database)
+    client, engine = await _client_for(database)
+    try:
+        async with client:
+            base = "/api/knowledge/questions"
+            question = "VINNO 10 支持演示功能吗？"
+            answer = "国内支持，海外不支持"
+            saved = await client.post(f"{base}/draft", json={
+                "infer_scope": True, "question_text": question, "answer_text": answer,
+                "expected_version": 0, "change_note": "验证分市场答复"})
+            assert saved.status_code == 200, saved.text
+            item = saved.json()
+            published = await client.put(f"{base}/{item['id']}/answer", json={"draft_revision": item["draft"]["revision"]})
+            assert published.status_code == 200, published.text
+            for prefix, scope, expected in [
+                ("", None, answer),
+                ("国内外 ", None, answer),
+                ("国内 ", None, "国内：支持"),
+                ("海外 ", None, "海外：不支持"),
+                ("", TEST_QUERY_SCOPE, "国内：支持"),
+                ("", {"market": "overseas"}, "海外：不支持"),
+            ]:
+                response = await client.post(f"{base}/ask", json={
+                    "question": prefix + question, "scope": scope, "unified": True})
+                assert response.status_code == 200, response.text
+                assert response.json()["status"] == "answered", response.text
+                assert response.json()["answer"]["answer_text"] == expected
+            loaded = await client.get(f"{base}/{item['id']}")
+            assert loaded.json()["answer"]["answer_text"] == answer
+    finally:
+        await engine.dispose()

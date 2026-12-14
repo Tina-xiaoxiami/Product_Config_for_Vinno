@@ -197,13 +197,21 @@ async def resolve_search_scope(session: AsyncSession, supplied: dict | None) -> 
     return scope
 
 
+def mentioned_markets(question: str) -> set[str]:
+    query = unicodedata.normalize("NFKC", question).casefold()
+    if re.search(r"国内外|所有市场|各市场", query):
+        return {"domestic", "overseas"}
+    return {market for market, pattern in (
+        ("domestic", r"国内|中国区|\bchina\b"),
+        ("overseas", r"海外|国外|\boverseas?\b"),
+    ) if re.search(pattern, query)}
+
+
 async def infer_question_scope(session: AsyncSession, question: str, supplied: dict | None, *, for_entry: bool = False) -> dict:
     scope = {key: value for key, value in (supplied or {}).items() if value}
     query = unicodedata.normalize("NFKC", question).casefold()
     market_text = re.sub(r"国内\s*(?:(?:和|及|与|/|、)\s*)?(?:国?外|海外)(?:市场)?(?:均|都|通用|适用)?|所有市场|各市场", "", query) if for_entry else query
-    markets = {market for market, pattern in (
-        ("domestic", r"国内|中国区|\bchina\b"), ("overseas", r"海外|国外|\boverseas?\b"),
-    ) if re.search(pattern, market_text)}
+    markets = mentioned_markets(market_text)
     versions = set(re.findall(r"(?<![\d.])\d+(?:\.\d+){2,3}(?![\d.])", query))
     if for_entry:
         versions.update(re.findall(r"(?:软件版本|版本|\bver\s*|\bv)\s*(\d+\.\d+)(?![\d.])", query))
