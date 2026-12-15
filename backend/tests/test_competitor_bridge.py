@@ -192,3 +192,36 @@ async def test_shared_subseries_keeps_available_members_and_explicit_variations(
             assert single['rows'][0]['value'] == '标配'
             with pytest.raises(BridgeNotFound):
                 await series_comparison(db, 'VINNO 6', 'http://localhost:3006', subseries=True)
+
+
+@pytest.mark.asyncio
+async def test_representative_model_combines_approved_aliases_and_frozen_editions(tmp_path):
+    from app.services.competitor_bridge import series_comparison
+
+    async with client_for(tmp_path) as (_, factory):
+        async with factory() as db:
+            await db.execute(text("UPDATE product_models SET name='ULTIMUS 9E Super 科研版（URM）' WHERE id=1"))
+            await db.execute(text("UPDATE product_models SET name='ULTIMUS 9' WHERE id IN (2,3)"))
+            await db.execute(text("UPDATE product_series SET name='Tulip-Oversea' WHERE id=2"))
+            raw = json.loads(await db.scalar(text('SELECT snapshot_data FROM config_versions WHERE id=1')))
+            raw['models'][0]['name'] = 'ULTIMUS 9E Super 科研版（URM）'
+            raw['models'][1]['name'] = 'ULTIMUS 9'
+            await db.execute(text('UPDATE config_versions SET snapshot_data=:snapshot WHERE id=1'),
+                             {'snapshot': json.dumps(raw)})
+            raw['items'][0]['values']['1']['selection_config'] = '#'
+            await db.execute(text("INSERT INTO config_versions(id,series_id,version_number,snapshot_data)"
+                                  " VALUES (2,1,'1.14.81',:snapshot)"), {'snapshot': json.dumps(raw)})
+            overseas = {**raw, 'models': [{'id': 3, 'name': 'ULTIMUS 9'}]}
+            for item in overseas['items']:
+                if '1' in item['values']:
+                    item['values'] = {'3': {**item['values']['1'], 'selection_config': 'X'}}
+            await db.execute(text("INSERT INTO config_versions(id,series_id,version_number,snapshot_data)"
+                                  " VALUES (3,2,'1.14.82',:snapshot)"), {'snapshot': json.dumps(overseas)})
+            result = await series_comparison(db, 'ULTIMUS 9', 'http://localhost:3006', representative=True)
+            assert result['series'] == 'ULTIMUS 9E Super'
+            assert {model['id'] for model in result['models']} == {1, 3}
+            matches = next(row for row in result['rows'] if row['field'] == 'ipn:1000101')
+            assert matches['value'] == '随市场、配置或版次而异'
+            assert {(item['modelId'], item['market'], item['versionId']) for item in matches['selections']} == {
+                (1, 'domestic', 1), (1, 'domestic', 2), (3, 'overseas', 3),
+            }
