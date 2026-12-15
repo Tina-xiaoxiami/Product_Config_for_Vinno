@@ -6,8 +6,8 @@
 import { computed } from 'vue'
 import { competitorComparisonUrl } from '../utils/competitorComparison'
 
-const props = defineProps({ model: { type: Object, default: null } })
-const href = computed(() => competitorComparisonUrl(props.model))
+const props = defineProps({ subseries: { type: String, default: '' } })
+const href = computed(() => competitorComparisonUrl(props.subseries))
 </script>
 
 <style scoped>

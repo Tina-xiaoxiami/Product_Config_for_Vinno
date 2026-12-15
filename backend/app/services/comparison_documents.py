@@ -12,6 +12,7 @@ from app.services.comparison_hardware import load_hardware_scopes
 from app.services.comparison_passages import reviewed_passage
 from app.services.feature_release_versions import version_sort_key
 from app.services.knowledge_feature_detail import _mentions_feature
+from app.services.knowledge_runtime import series_market
 from app.services.knowledge_sources import CitationSourceError, citation_evidence
 
 
@@ -38,13 +39,15 @@ def _manual_declaration(content):
     return set()
 
 
-async def _sources(db, members):
+async def _sources(db, members, parents, *, by_edition=False, marketed_names=None):
     docs = (await db.execute(text("""SELECT d.id,d.title,d.file_name,d.product_series,d.document_type,
-          d.market,d.version,d.sha256 FROM knowledge_documents d
-        JOIN knowledge_document_extractions e ON e.document_id=d.id AND e.status='completed'
+          d.market,d.version,d.sha256, e.document_id IS NOT NULL AS text_ready
+        FROM knowledge_documents d
+        LEFT JOIN knowledge_document_extractions e ON e.document_id=d.id AND e.status='completed'
           AND e.source_sha256=d.sha256
         WHERE d.source_status='active' AND LOWER(d.file_name) LIKE '%.pdf'
-          AND d.document_type IN ('whitepaper','manual') ORDER BY d.id DESC"""))).mappings().all()
+          AND ((e.document_id IS NOT NULL AND d.document_type IN ('whitepaper','manual')) OR :by_edition)
+          ORDER BY d.id DESC"""), {'by_edition': by_edition})).mappings().all()
     declarations = defaultdict(set)
     covers = await db.execute(text("""SELECT c.document_id,c.content,c.content_hash
         FROM knowledge_document_chunks c JOIN knowledge_documents d ON d.id=c.document_id
@@ -61,7 +64,13 @@ async def _sources(db, members):
         scope = _listed_models(doc['product_series'] or '')
         if doc['document_type'] == 'manual':
             scope.update(declarations[doc['id']])
-        models = [m.name for m in members if _model_key(m.name) in scope]
+        market = doc['market']
+        models = [m.name for m in members if _model_key(m.name) in scope and (
+            not by_edition or market not in {'domestic', 'overseas'} or series_market(parents[m.series_id]) == market
+        )]
+        product_names = (marketed_names or {}).get(market, ())
+        if not models and scope.intersection(_model_key(alias) for alias in product_names):
+            models = [m.name for m in members if series_market(parents[m.series_id]) == market]
         if models:
             sources.append({**doc, 'models': models})
     # Stable ties retain descending registration id; prefer a recent, domestic original.
@@ -109,12 +118,26 @@ def _manual_page_models(chunks, models):
     return by_page
 
 
-async def attach_descriptions(db, rows, members, parents, origin, issues):
+async def attach_descriptions(db, rows, members, parents, origin, issues, *, snapshots=None, marketed_names=None):
     for row in rows:
         row['descriptionStatus'] = 'not_found'
-    sources = await _sources(db, members)
+    by_edition = snapshots is not None
+    sources = await _sources(db, members, parents, by_edition=by_edition, marketed_names=marketed_names)
+    documents = []
+    if by_edition:
+        seen = set()
+        for doc in sources:
+            key = (doc['sha256'], doc['market'], doc['version'])
+            if key in seen:
+                continue
+            seen.add(key)
+            documents.append({'title': doc['title'], 'models': list(dict.fromkeys(doc['models'])),
+                              'market': doc['market'], 'version': doc['version'], 'type': doc['document_type'],
+                              'text_ready': bool(doc['text_ready']),
+                              'url': f"{origin}/api/knowledge/documents/{doc['id']}/preview?version_id={doc['sha256']}"})
+        sources = [doc for doc in sources if doc['text_ready'] and doc['document_type'] in {'whitepaper', 'manual'}]
     if not sources or not rows:
-        return
+        return documents
     chunks = defaultdict(list)
     query = text("""SELECT document_id,id,content,page_number FROM knowledge_document_chunks
         WHERE document_id IN :ids ORDER BY document_id,chunk_index""").bindparams(bindparam('ids', expanding=True))
@@ -124,7 +147,7 @@ async def attach_descriptions(db, rows, members, parents, origin, issues):
     for doc in sources:
         doc['page_models'] = (_manual_page_models(chunks[doc['id']], doc['models'])
                               if doc['document_type'] == 'manual' else {})
-    hardware = await load_hardware_scopes(db, members, parents)
+    hardware = await load_hardware_scopes(db, members, parents, snapshots=snapshots)
     approved = await _approved_names(db)
     verified = {}
     pdf_pages = {}
@@ -173,7 +196,11 @@ async def attach_descriptions(db, rows, members, parents, origin, issues):
                       and _mentions_feature(body, locator_terms)):
                     # A mention is a usable locator but does not supply a description.
                     candidates.append((2, order, doc, chunk, model, {}))
+        editions = set()
         for _, _, doc, chunk, model, description in sorted(candidates, key=lambda c: c[:2]):
+            edition = (doc['sha256'], doc['market'], doc['version'])
+            if edition in editions:
+                continue
             key = (doc['id'], chunk['id'])
             if key not in verified:
                 try:
@@ -190,13 +217,24 @@ async def attach_descriptions(db, rows, members, parents, origin, issues):
             ref = evidence['source_ref']
             url = f"{origin}/api/knowledge/documents/{doc['id']}/evidence?" + urlencode({
                 'version_id': doc['sha256'], 'chunk_id': chunk['id']})
-            row['sourceUrl'] = origin + evidence['preview_url']
+            source_url = origin + evidence['preview_url']
+            label = f"{doc['title']} · {ref}（说明资料{doc['version']}；配置版本见各机型）"
+            detail = {'url': url, 'documentType': doc['document_type'],
+                      'documentVersion': doc['version'], 'model': model,
+                      'sourceRef': ref, 'page': evidence['page']}
+            if description:
+                detail.update(section=description['section'], excerpt=description['excerpt'])
+            if by_edition:
+                editions.add(edition)
+                row.setdefault('documentEditions', []).append({
+                    **detail, 'market': doc['market'], 'label': doc['title'], 'sourceUrl': source_url,
+                })
+                continue
+            row['sourceUrl'] = source_url
             row['sourceVersion'] = doc['version']
-            row['sourceLabel'] = f"{doc['title']} · {ref}（说明资料{doc['version']}；配置版本见各机型）"
-            row['documentEvidence'] = {'url': url, 'documentType': doc['document_type'],
-                                       'documentVersion': doc['version'], 'model': model,
-                                       'sourceRef': ref, 'page': evidence['page']}
+            row['sourceLabel'] = label
+            row['documentEvidence'] = detail
             if description:
                 row['descriptionStatus'] = 'matched'
-                row['documentEvidence'].update(section=description['section'], excerpt=description['excerpt'])
             break
+    return documents

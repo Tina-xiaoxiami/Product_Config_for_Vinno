@@ -13,7 +13,7 @@ export function buildManagementGroups(models, data = {}) {
   const ids = new Set(models.map(model => String(model.id)))
   const restrict = values => [...new Set((values || []).map(String))].filter(id => ids.has(id))
   const groups = (data.groups || []).map(group => ({
-    key: JSON.stringify(['group', group.series || '', group.name]), label: group.name,
+    key: JSON.stringify(['group', group.series || '', group.name]), label: group.name, subseries: group.name,
     ids: restrict(group.model_ids), series: group.series || ''
   })).filter(group => group.ids.length)
   const used = new Set()

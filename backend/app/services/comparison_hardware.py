@@ -68,20 +68,21 @@ class HardwareScopes:
         return conflicts
 
 
-async def load_hardware_scopes(db, members, parents) -> HardwareScopes:
+async def load_hardware_scopes(db, members, parents, *, snapshots=None) -> HardwareScopes:
     """Load selected members' complete published snapshot history."""
-    series_ids = sorted({int(member.series_id) for member in members})
-    if not series_ids:
-        return HardwareScopes([])
-    placeholders = ",".join(f":series_{index}" for index in range(len(series_ids)))
-    params = {f"series_{index}": series_id for index, series_id in enumerate(series_ids)}
-    version_ids = (await db.execute(text(
-        f"SELECT id FROM config_versions WHERE series_id IN ({placeholders}) ORDER BY id"
-    ), params)).scalars().all()
+    if snapshots is None:
+        series_ids = sorted({int(member.series_id) for member in members})
+        if not series_ids:
+            return HardwareScopes([])
+        placeholders = ",".join(f":series_{index}" for index in range(len(series_ids)))
+        params = {f"series_{index}": series_id for index, series_id in enumerate(series_ids)}
+        version_ids = (await db.execute(text(
+            f"SELECT id FROM config_versions WHERE series_id IN ({placeholders}) ORDER BY id"
+        ), params)).scalars().all()
+        snapshots = [await _snapshot(db, int(version_id)) for version_id in version_ids]
     selected = {(int(member.series_id), int(member.id)): member.name for member in members}
     scopes: list[_Scope] = []
-    for version_id in version_ids:
-        metadata, snapshot = await _snapshot(db, int(version_id))
+    for metadata, snapshot in snapshots:
         market = series_market(parents.get(metadata["series_id"], metadata["series"]))
         for model in snapshot["models"]:
             identity = (metadata["series_id"], int(model["id"]))
