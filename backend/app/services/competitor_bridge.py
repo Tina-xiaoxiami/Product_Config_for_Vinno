@@ -115,7 +115,7 @@ async def _comparison_snapshots(db, series_id, representative, issues):
 
 
 async def series_comparison(db, name: str, origin: str, *, subseries: bool = False,
-                            representative: bool = False) -> dict:
+                            representative: bool = False, documents_only: bool = False) -> dict:
     name, members, parents, unresolved = await _members(db, name, subseries=subseries, representative=representative)
     versions: dict = {}
     grouped: dict[str, dict] = {}
@@ -123,7 +123,10 @@ async def series_comparison(db, name: str, origin: str, *, subseries: bool = Fal
     issues: list[str] = []
     included: list[dict] = []
     excluded = [{'model': member, 'reason': '未匹配到唯一的启用机型'} for member in unresolved]
-    for model in members:
+    # Whitepaper callers still need every eligible member and document edition.
+    # Only the configuration projection depends on the historical snapshots.
+    configuration_members = () if representative and documents_only else members
+    for model in configuration_members:
         scope = {'model': model.name, 'series': parents[model.series_id],
                  'market': series_market(parents[model.series_id])}
         if model.series_id not in versions:
@@ -215,6 +218,9 @@ async def series_comparison(db, name: str, origin: str, *, subseries: bool = Fal
     if representative:
         result['scopeNote'] = '汇总该典型机型在各市场的已发布配置和可匹配资料。每条证据保留适用市场、配置及版次。'
         result['documentScope'] = documents
+        if documents_only:
+            result['aggregation'] = 'document_scope'
+            result['scopeNote'] = '仅返回该典型机型各市场的资料及版次，未请求配置明细。'
     if subseries or representative:
         result['configurationScope'] = {'included': included, 'excluded': excluded}
     return result
