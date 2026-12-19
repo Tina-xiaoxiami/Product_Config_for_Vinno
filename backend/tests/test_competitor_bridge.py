@@ -195,7 +195,7 @@ async def test_shared_subseries_keeps_available_members_and_explicit_variations(
 
 
 @pytest.mark.asyncio
-async def test_representative_model_combines_approved_aliases_and_frozen_editions(tmp_path):
+async def test_representative_model_combines_approved_aliases_and_frozen_editions(tmp_path, monkeypatch):
     from app.services.competitor_bridge import series_comparison
 
     async with client_for(tmp_path) as (_, factory):
@@ -225,3 +225,14 @@ async def test_representative_model_combines_approved_aliases_and_frozen_edition
             assert {(item['modelId'], item['market'], item['versionId']) for item in matches['selections']} == {
                 (1, 'domestic', 1), (1, 'domestic', 2), (3, 'overseas', 3),
             }
+
+            def unexpected_snapshots(*args):
+                pytest.fail('document scope must not build configuration snapshots')
+
+            monkeypatch.setattr('app.services.competitor_bridge._comparison_snapshots', unexpected_snapshots)
+            scope = await series_comparison(db, 'ULTIMUS 9', 'http://localhost:3006',
+                                            representative=True, documents_only=True)
+            for key in ('series', 'models', 'documentScope'):
+                assert scope[key] == result[key]
+            assert scope['rows'] == []
+            assert scope['configurationScope'] == {'included': [], 'excluded': []}

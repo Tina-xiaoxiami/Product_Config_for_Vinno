@@ -22,14 +22,15 @@ async def subseries(name: str = Query(..., min_length=1, max_length=200), db: As
 
 @router.get('/model')
 async def representative_model(name: str = Query(..., min_length=1, max_length=200),
-                               db: AsyncSession = Depends(get_db)):
-    return await comparison_scope(db, name, representative=True)
+                               db: AsyncSession = Depends(get_db), documents_only: bool = False):
+    return await comparison_scope(db, name, representative=True, documents_only=documents_only)
 
 
 async def comparison_scope(db: AsyncSession, name: str, *, subseries: bool = False,
-                           representative: bool = False):
+                           representative: bool = False, documents_only: bool = False):
     try:
-        return await series_comparison(db, name, ORIGIN, subseries=subseries, representative=representative)
+        return await series_comparison(db, name, ORIGIN, subseries=subseries,
+                                       representative=representative, documents_only=documents_only)
     except BridgeNotFound as error:
         raise HTTPException(404, str(error)) from error
     except ParameterError as error:
