@@ -12,7 +12,9 @@ from app.services.knowledge_parameters import (
     ParameterError, ParameterNotFound, SELECTION_LABELS, USABLE_SELECTIONS,
     _snapshot, current_snapshot,
 )
-from app.services.knowledge_runtime import series_market
+from app.services.knowledge_runtime import (
+    runtime_for_model, runtime_model_key, runtime_models, runtime_workbook, series_market,
+)
 from app.services.whitepaper_subseries import get_subseries_editor
 
 # The shared V10 platform groups also contain VINNO 9/8 Private. This pilot
@@ -35,6 +37,31 @@ REPRESENTATIVE_MODELS = {
 
 class BridgeNotFound(ValueError):
     pass
+
+
+async def battery_comparison(db, name: str) -> dict:
+    """Read the latest published configuration per market without creating QA history."""
+    name = name.strip()
+    model_key = runtime_model_key(name)
+    if model_key is None or not (models := await runtime_models(db, model_key)):
+        raise BridgeNotFound("未找到明确匹配的便携机型")
+    if len({model["market"] for model in models}) != len(models):
+        raise ParameterError("同一市场存在多个匹配机型，请核对完整型号")
+
+    measurements, charging, issue = await runtime_workbook(db, model_key)
+    issues = [issue] if issue else []
+    answers = []
+    for model in models:
+        try:
+            metadata, snapshot = await current_snapshot(db, model["series_id"])
+            answer = await runtime_for_model(db, model_key, model, metadata, snapshot, source=(measurements, issue))
+        except ParameterError as error:
+            issues.append(f"{model['series']} / {model['name']}：{error}")
+            continue
+        if answer["historical_rows"]:
+            answer["scope_note"] += "历史实测与当前配置的对应关系待核实。"
+        answers.append(answer)
+    return {"model": name, "answers": answers, "charging": charging, "issues": issues}
 
 
 def comparison_series_name(name: str) -> str:
@@ -211,7 +238,7 @@ async def series_comparison(db, name: str, origin: str, *, subseries: bool = Fal
             row['selections'].extend(other_selections.get(row['field'], ()))
         row.pop('_source_names')
         row.pop('_category')
-    result = {'series': name, 'rows': rows, 'aggregation': 'union_of_published_supported_configurations',
+    result: dict[str, object] = {'series': name, 'rows': rows, 'aggregation': 'union_of_published_supported_configurations',
               'scopeNote': '系列能力全集；标选配可能因机型不同，不等同于所有机型均标配。说明资料与配置版本分别保留。',
               'models': [{'id': m.id, 'name': m.name, 'seriesId': m.series_id} for m in members],
               'issues': list(dict.fromkeys(issues))}
