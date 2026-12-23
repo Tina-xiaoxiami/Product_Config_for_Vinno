@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 import re
+import unicodedata
 
 from sqlalchemy import text
 
@@ -40,9 +41,14 @@ def series_market(series_name: str) -> str | None:
     return {"china": "domestic", "oversea": "overseas"}.get(series_name.rsplit("-", 1)[-1].casefold())
 
 
+def runtime_model_key(name: str) -> str | None:
+    # Preserve edition suffixes such as "+" in both the catalogue and the test sheet.
+    label = "".join(unicodedata.normalize("NFKC", name).casefold().split()).replace("vinno-", "vinno", 1)
+    return next((key for key, aliases in SUPPORTED_MODEL_NAMES.items() if label in aliases), None)
+
+
 async def runtime_models(db, model_key: str, scope: dict | None = None) -> list[dict]:
     scope = scope or {}
-    names = SUPPORTED_MODEL_NAMES[model_key]
     rows = (await db.execute(text("""
         SELECT m.id,m.name,m.series_id,s.name AS series FROM product_models m
         JOIN product_series s ON s.id=m.series_id WHERE m.is_enabled=1 AND COALESCE(m.status, '')<>'已合并'
@@ -51,7 +57,7 @@ async def runtime_models(db, model_key: str, scope: dict | None = None) -> list[
     matches = []
     for row in rows:
         market = series_market(row["series"])
-        if normalize_question(row["name"]) not in names or not market:
+        if runtime_model_key(row["name"]) != model_key or not market:
             continue
         if scope.get("product_model_id") not in (None, row["id"]) or scope.get("market") not in (None, market):
             continue
@@ -87,7 +93,6 @@ def battery_configuration(snapshot: dict, model_id: int, specs: list[dict] | Non
 
 
 def runtime_measurements(groups: list[dict], model_key: str) -> list[dict]:
-    names = SUPPORTED_MODEL_NAMES[model_key]
     result = []
     for group in groups:
         cols = [normalize_question(label) for label in group["columns"]]
@@ -99,11 +104,11 @@ def runtime_measurements(groups: list[dict], model_key: str) -> list[dict]:
                 continue
             values = dict(zip(cols, row["cells"]))
             model_name = values.get("机型") or row["merged_context"].get(model_index, "")
-            if normalize_question(model_name) not in names or not values["模式"] or not values["探头"]:
+            if runtime_model_key(model_name) != model_key or not values["模式"] or not values["探头"]:
                 continue
             outcomes = []
             measured = values.get("放电时长实测") or values.get("放电时长")
-            explicit = BATTERY_LABELS.get(normalize_question(values.get("电池")))
+            explicit = BATTERY_LABELS.get(normalize_question(values.get("电池", "")))
             if explicit and measured:
                 outcomes.append((explicit, measured))
             for label, battery in BATTERY_LABELS.items():
@@ -122,25 +127,55 @@ def runtime_measurements(groups: list[dict], model_key: str) -> list[dict]:
     return result
 
 
-async def runtime_source(db, model_key: str) -> tuple[list[dict], str | None]:
+def charging_measurements(groups: list[dict], model_key: str) -> list[dict]:
+    """Only accept a model, power state and timed charge on the same visible row."""
+    result = []
+    for group in groups:
+        for row in group["rows"]:
+            if row["hidden"]:
+                continue
+            cells = [value.strip() or row["merged_context"].get(i, "").strip()
+                     for i, value in enumerate(row["cells"])]
+            fields = [value for value in cells if value]
+            if fields and fields[0] in {"充电时长", "充电时间"}:
+                fields.pop(0)
+            if len(fields) != 3 or runtime_model_key(fields[0]) != model_key:
+                continue
+            state = re.fullmatch(r"(关机|开机)(?:状态下)?充电", fields[1])
+            if not state or not re.fullmatch(r"\d+(?:\.\d+)?\s*(?:min(?:utes?)?|h(?:ours?)?|分钟|小时)", fields[2], re.I):
+                continue
+            result.append({"mode": state[1], "duration": fields[2],
+                           "sheet": group["sheet_name"], "row_number": row["row_number"]})
+    return result
+
+
+async def runtime_workbook(db, model_key: str) -> tuple[list[dict], list[dict], str | None]:
+    """Verify one original for all runtime and charging citations in a request."""
     rows = (await db.execute(text("""
         SELECT id,title,file_name,sha256 FROM knowledge_documents
         WHERE source_status='active' AND file_name IN (:xls,:xlsx)
     """), {"xls": BATTERY_TEST + ".xls", "xlsx": BATTERY_TEST + ".xlsx"})).mappings().all()
     if len(rows) != 1:
-        return [], "实测工作簿缺失或存在多个登记版本，请核对原件"
+        return [], [], "实测工作簿缺失或存在多个登记版本，请核对原件"
     source = rows[0]
     try:
         _, data = await verified_original(db, source["id"], source["sha256"])
         groups = await asyncio.to_thread(read_cited_workbook_rows, data, Path(source["file_name"]).suffix.casefold(), None)
     except (CitationSourceError, WorkbookPreviewError) as error:
-        return [], str(error)
-    return [{**row, "document_id": source["id"], "version_id": source["sha256"], "title": source["title"],
-             "preview_url": f"/api/knowledge/documents/{source['id']}/preview?version_id={source['sha256']}"}
-            for row in runtime_measurements(groups, model_key)], None
+        return [], [], str(error)
+    citation = {"document_id": source["id"], "version_id": source["sha256"], "title": source["title"],
+                "preview_url": f"/api/knowledge/documents/{source['id']}/preview?version_id={source['sha256']}"}
+    return ([{**row, **citation} for row in runtime_measurements(groups, model_key)],
+            [{**row, **citation} for row in charging_measurements(groups, model_key)], None)
 
 
-async def runtime_for_model(db, model_key: str, model: dict, version: dict, snapshot: dict) -> dict:
+async def runtime_source(db, model_key: str) -> tuple[list[dict], str | None]:
+    measurements, _, issue = await runtime_workbook(db, model_key)
+    return measurements, issue
+
+
+async def runtime_for_model(db, model_key: str, model: dict, version: dict, snapshot: dict, *,
+                            source: tuple[list[dict], str | None] | None = None) -> dict:
     if model["id"] not in {int(item["id"]) for item in snapshot["models"]}:
         raise ParameterError("所选配置快照不包含此完整机型")
     from app.services.knowledge_cart_facts import reviewed_battery_identities, reviewed_component_exclusions
@@ -151,7 +186,9 @@ async def runtime_for_model(db, model_key: str, model: dict, version: dict, snap
     batteries = [battery for battery in matched_batteries if battery["ipn"] not in exclusions]
     battery_ipns = {battery["ipn"] for battery in matched_batteries} | {V8BAT_IPN}
     notes = [note for ipn, note in exclusions.items() if ipn in battery_ipns]
-    measurements, source_issue = await runtime_source(db, model_key)
+    measurements, source_issue = source if source is not None else await runtime_source(db, model_key)
+    if V8BAT_IPN in exclusions:
+        measurements = [row for row in measurements if row["battery"] != "V8BAT"]
     rows, issues, review_items = [], [source_issue] if source_issue else [], []
     if not batteries:
         issues.append("当前配置未登记可用于续航匹配的电池")
