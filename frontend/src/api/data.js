@@ -80,7 +80,9 @@ export const exportOriginalExcel = (modelIds) => api.post('/import-export/export
     return {
       blob,
       filename: headers.get('content-disposition')?.match(/filename="([^"]+)"/)?.[1] || 'Export_SpecExcel_配置.' + extension,
-      unmatchedRows: Number(headers.get('x-unmatched-config-rows') || 0)
+      unmatchedRows: Number(headers.get('x-unmatched-config-rows') || 0),
+      skippedModelCount: Number(headers.get('x-skipped-model-count') || 0),
+      skippedModelIds: (headers.get('x-skipped-model-ids') || '').split(',').filter(Boolean).map(Number)
     }
   }]
 })

@@ -1386,7 +1386,9 @@ async def cleanup_duplicate_models(db: AsyncSession = Depends(get_db)):
 async def export_original_excel(body: OriginalExportRequest, db: AsyncSession = Depends(get_db)):
     """Resolve the original imports and retain complete column groups for the selected models."""
     try:
-        sources = await resolve_config_import_sources(db, list(dict.fromkeys(body.model_ids)))
+        selected_ids = list(dict.fromkeys(body.model_ids))
+        sources = await resolve_config_import_sources(db, selected_ids)
+        exported_ids = set()
         workbooks = []
         unmatched = 0
         for (source, source_name), model_ids in sources.items():
@@ -1394,9 +1396,16 @@ async def export_original_excel(body: OriginalExportRequest, db: AsyncSession = 
                 content = stream.read(MAX_OFFICE_EXPANDED_BYTES + 1)
             if len(content) > MAX_OFFICE_EXPANDED_BYTES:
                 raise ValueError(f"原工作簿「{source_name}」超过导出处理大小上限")
-            workbook, missing = await export_original_workbook(db, content, source_name, model_ids)
+            result = await export_original_workbook(db, content, source_name, model_ids)
+            if result is None:
+                continue
+            workbook, missing, matched_ids = result
             workbooks.append((source_name, workbook))
+            exported_ids.update(matched_ids)
             unmatched += missing
+        if not workbooks:
+            raise ValueError("选中机型均未匹配到最近导入的原表，请重新选择机型")
+        skipped_ids = [mid for mid in selected_ids if mid not in exported_ids]
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     except (OSError, zipfile.BadZipFile, ParseError, ExpatError, KeyError) as error:
@@ -1422,6 +1431,8 @@ async def export_original_excel(body: OriginalExportRequest, db: AsyncSession = 
         headers={
             "Content-Disposition": f'attachment; filename="{filename}"',
             "X-Unmatched-Config-Rows": str(unmatched),
+            "X-Skipped-Model-Count": str(len(skipped_ids)),
+            "X-Skipped-Model-Ids": ",".join(map(str, skipped_ids[:5])),
         },
     )
 

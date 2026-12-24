@@ -101,7 +101,8 @@ async def resolve_config_import_sources(
     sources = {}
     for model in models:
         source = sources_by_series.get(model.series_id)
-        if source is None:
-            raise ValueError(f"未找到机型「{model.name}」对应系列的导入原件")
-        sources.setdefault(source, set()).add(model.id)
+        if source is not None:
+            sources.setdefault(source, set()).add(model.id)
+    if not sources:
+        raise ValueError("未找到机型对应系列的导入原件")
     return sources

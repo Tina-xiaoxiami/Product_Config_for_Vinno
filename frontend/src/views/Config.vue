@@ -202,7 +202,7 @@
             </el-button>
             <template #dropdown>
               <el-dropdown-menu>
-                <el-dropdown-item command="original" title="保留所选机型在导入原表中的全部行及格式">按导入原表导出全部</el-dropdown-item>
+                <el-dropdown-item command="original" title="仅导出所选机型中与最近导入原表匹配的机型，保留全部行及格式">按导入原表导出全部</el-dropdown-item>
                 <el-dropdown-item command="filtered" title="导出所有符合当前筛选条件的行，包含其他页">导出当前筛选结果</el-dropdown-item>
               </el-dropdown-menu>
             </template>
@@ -3549,7 +3549,7 @@ const handleExport = async (mode) => {
       ElMessage.warning('草稿范围已变化，请重新导出')
       return
     }
-    const { blob, filename, unmatchedRows } = filtered
+    const { blob, filename, unmatchedRows, skippedModelCount, skippedModelIds } = filtered
       ? await exportFilteredExcel(seriesIds, modelIds, itemIds, fields, itemFields)
       : await exportOriginalExcel(modelIds)
     const url = window.URL.createObjectURL(blob)
@@ -3561,11 +3561,18 @@ const handleExport = async (mode) => {
     document.body.removeChild(link)
     window.URL.revokeObjectURL(url)
 
-    if (unmatchedRows) {
-      ElMessage.warning('导出成功，原工作簿中有 ' + unmatchedRows + ' 行未匹配到系统配置，已保留原值')
-    } else {
-      ElMessage.success('导出成功')
+    const notices = []
+    if (skippedModelCount) {
+      const names = skippedModelIds.map(id => {
+        const model = allModelsMap.value.get(id)
+        return model?.displayName || model?.name || `ID ${id}`
+      })
+      const suffix = skippedModelCount > names.length ? ` 等 ${skippedModelCount} 个机型` : ''
+      notices.push(`已导出 ${modelIds.length - skippedModelCount} 个机型，跳过未匹配原表的 ${names.join('、')}${suffix}`)
     }
+    if (unmatchedRows) notices.push(`原工作簿中有 ${unmatchedRows} 行未匹配到系统配置，已保留原值`)
+    if (notices.length) ElMessage.warning(notices.join('。'))
+    else ElMessage.success('导出成功')
   } catch (error) {
     const data = error.response?.data
     let message = '导出失败'
