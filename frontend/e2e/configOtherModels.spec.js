@@ -133,3 +133,60 @@ for (const hasExistingChanges of [true, false]) {
     await expect(grid.getByText('OnlyNew', {exact: true}).first()).toBeVisible()
   })
 }
+
+test('series and categories wait for dismissal, then show progress until rows return', async ({page}) => {
+  const requests = []
+  let hold
+  await page.route('**/api/**', async route => {
+    const url = new URL(route.request().url())
+    const data = {
+      '/api/series': {items: [{id:1,name:'Series A'}, {id:2,name:'Series B'}]},
+      '/api/models': {items: [{id:11,name:'Example'}]},
+      '/api/models/subseries': {groups: [], combinations: []},
+      '/api/config/rows': {items: [], total: 0},
+      '/api/drafts/batch/current/1': {exists: true, batch: {id:'fixture'}, drafts: []}
+    }
+    if (url.pathname === '/api/config/rows' || url.pathname === '/api/models') {
+      requests.push(url)
+      if (hold) await hold
+    }
+    await route.fulfill({json: data[url.pathname] || {}})
+  })
+  await page.goto('/config')
+  const outside = () => page.locator('.toolbar-card').click({position:{x:5,y:5}})
+  const pickers = page.locator('.select-all-wrapper')
+  const series = page.locator('.el-popper.series-picker')
+  const category = page.locator('.el-popper.category-picker')
+  const checkClose = async (popup, text) => {
+    let release
+    hold = new Promise(resolve => {release = resolve})
+    expect(requests).toHaveLength(0)
+    await outside()
+    await expect(popup).toBeHidden()
+    await expect(page.getByText(text)).toBeVisible()
+    release()
+    hold = null
+    await expect(page.getByText(text)).toBeHidden()
+  }
+  await pickers.nth(0).locator('.el-select__wrapper').click()
+  await series.getByRole('button',{name:'全选',exact:true}).click()
+  await series.getByRole('button',{name:'清空',exact:true}).click()
+  await series.getByText('Series A').click()
+  await checkClose(series,'正在更新产品系列…')
+  expect(requests.map(url => url.pathname)).toEqual(['/api/models','/api/config/rows'])
+  requests.length = 0
+  await pickers.nth(2).locator('.el-select__wrapper').click()
+  await category.getByText('Probes',{exact:true}).click()
+  await category.getByText('Biopsy guide',{exact:true}).click()
+  await checkClose(category,'正在更新配置分类…')
+  expect(requests).toHaveLength(1)
+  expect(requests[0].searchParams.get('categories')).not.toMatch(/Probes|Biopsy guide/)
+  requests.length = 0
+  await pickers.nth(2).locator('.el-select__wrapper').click()
+  await category.getByText('Probes',{exact:true}).click()
+  await category.getByText('Probes',{exact:true}).click()
+  await outside()
+  await expect(category).toBeHidden()
+  await expect(page.locator('.toolbar')).not.toHaveAttribute('inert','')
+  expect(requests).toHaveLength(0)
+})

@@ -3,19 +3,19 @@
   <div ref="configPageRef" class="config-page compact-view">
     <!-- 工具栏 -->
     <el-card class="toolbar-card" shadow="never">
-      <div class="toolbar" :inert="applyingModelGroup || applyingModelSelection || reviewInteractionLocked">
+      <div class="toolbar" :inert="applyingModelGroup || applyingPicker || reviewInteractionLocked">
         <div class="left">
-          <div class="select-all-wrapper" :class="{ 'hide-tags': selectedSeries.length === seriesList.length && seriesList.length > 0 }">
-            <el-select v-model="selectedSeries" :disabled="applyingModelGroup" placeholder="选择产品系列（可多选）" @visible-change="onSeriesDropdownVisibleChange" multiple collapse-tags collapse-tags-tooltip style="width: 200px">
+          <div class="select-all-wrapper" :class="{ 'hide-tags': seriesPickerValues.length === seriesList.length && seriesList.length > 0 }">
+            <el-select v-model="seriesPickerValues" :disabled="applyingModelGroup" placeholder="选择产品系列（可多选）" popper-class="config-picker series-picker" @visible-change="onSeriesDropdownVisibleChange" multiple collapse-tags collapse-tags-tooltip style="width: 200px">
             <template #header>
               <div style="display: flex; justify-content: space-between; padding: 4px 12px; gap: 8px;">
-                <el-button size="small" @click="selectAllSeries" :disabled="selectedSeries.length === seriesList.length && seriesList.length > 0">全选</el-button>
-                <el-button size="small" @click="clearAllSeries" :disabled="selectedSeries.length === 0">清空</el-button>
+                <el-button size="small" @click="selectAllSeries" :disabled="seriesPickerValues.length === seriesList.length && seriesList.length > 0">全选</el-button>
+                <el-button size="small" @click="clearAllSeries" :disabled="seriesPickerValues.length === 0">清空</el-button>
               </div>
             </template>
             <el-option v-for="s in seriesList" :key="s.id" :label="s.name" :value="s.id" />
           </el-select>
-          <span v-if="selectedSeries.length === seriesList.length && seriesList.length > 0" class="select-all-label">ALL</span>
+          <span v-if="seriesPickerValues.length === seriesList.length && seriesList.length > 0" class="select-all-label">ALL</span>
           </div>
 
           <div class="select-all-wrapper" :class="{ 'hide-tags': tempSelectedModels.length === allModelsMap.size && allModelsMap.size > 0 }">
@@ -27,7 +27,7 @@
             collapse-tags-tooltip
             placeholder="选择产品型号（可多选）"
             style="width: 170px"
-            popper-class="model-select-dropdown config-model-picker"
+            popper-class="model-select-dropdown config-picker"
             @visible-change="onModelDropdownVisibleChange"
             @change="applyModelSelection"
             @keydown.capture="expandModelGroupsForKeyboard"
@@ -111,16 +111,17 @@
             </div>
           </el-popover>
 
-          <div class="select-all-wrapper" :class="{ 'hide-tags': selectedCategories.length === categoryOptions.length && categoryOptions.length > 0 }">
+          <div class="select-all-wrapper" :class="{ 'hide-tags': categoryPickerValues.length === categoryOptions.length && categoryOptions.length > 0 }">
           <el-select
-            v-model="selectedCategories"
+            v-model="categoryPickerValues"
             :disabled="applyingModelGroup"
             multiple
             collapse-tags
             collapse-tags-tooltip
             placeholder="选择分类（可多选）"
             style="width: 200px"
-            @change="onFilterChange"
+            popper-class="config-picker category-picker"
+            @visible-change="onCategoryDropdownVisibleChange"
           >
             <el-option label="Optional Features" value="Optional Features" />
             <el-option label="Optional peripherals" value="Optional peripherals" />
@@ -128,7 +129,7 @@
             <el-option label="Probes" value="Probes" />
             <el-option label="Biopsy guide" value="Biopsy guide" />
           </el-select>
-          <span v-if="selectedCategories.length === categoryOptions.length && categoryOptions.length > 0" class="select-all-label">ALL</span>
+          <span v-if="categoryPickerValues.length === categoryOptions.length && categoryOptions.length > 0" class="select-all-label">ALL</span>
           </div>
 
           <el-input
@@ -432,8 +433,8 @@
         :height="tableMaxHeight"
         v-loading="configLoading"
         :aria-busy="configLoading"
-        :element-loading-text="applyingModelSelection ? '正在更新机型配置…' : null"
-        :class="{ 'updating-models': applyingModelSelection }"
+        :element-loading-text="pickerLoadingText"
+        :class="{ 'updating-picker': applyingPicker }"
         @selection-change="handleSelectionChange"
         @header-dragend="onConfigDragEnd"
         @mouseup="onConfigMouseUp"
@@ -1655,9 +1656,10 @@ const tempSelectedModels = ref([])  // 机型下拉临时选择，收起时才�
 const savedModelGroups = ref([])
 const modelGroupsPopover = ref(null)
 const applyingModelGroup = ref(false)
-const applyingModelSelection = ref(false)
+const pickerLoadingText = ref('')
+const applyingPicker = computed(() => Boolean(pickerLoadingText.value))
 const configLoading = computed(() => (
-  applyingModelSelection.value ||
+  applyingPicker.value ||
   loading.value ||
   applyingModelGroup.value ||
   (selectedSeries.value.length > 0 && !configReady.value && !configLoadError.value)
@@ -1742,8 +1744,6 @@ const categoryOptions = ['Optional Features', 'Optional peripherals', '*Optional
 const selectedCategories = ref([...categoryOptions])
 const searchText = ref('')
 
-// 临时筛选条件（用于编辑，点击应用后才生效）
-const tempCategories = ref([])
 const tempSearchText = ref('')
 
 // 分页
@@ -2575,43 +2575,38 @@ const loadSeries = async ({ restoreSelection = true } = {}) => {
   }
 }
 
-// 全选系列
-const selectAllSeries = () => {
-  const allIds = seriesList.value.map(s => s.id)
-  selectedSeries.value = allIds
-  saveSeriesSelection()
-  handleSeriesSelect(allIds)
-}
+// 全选系列和清空仅修改下拉框中的临时选择。
+const selectAllSeries = () => { seriesPickerValues.value = seriesList.value.map(s => s.id) }
+const clearAllSeries = () => { seriesPickerValues.value = [] }
 
-// 清空系列
-const clearAllSeries = () => {
-  selectedSeries.value = []
-  handleSeriesSelect([])
-}
-
-// 下拉内只改临时勾选，收起后一次性更新表格。关闭时删除标签仍即时生效。
 let modelDropdownOpen = false
-// 等浏览器画出已收起的下拉框和加载提示，再开始重建表格列。
-const afterModelPaint = () => new Promise(resolve => {
+// 先绘制下拉框收起状态和加载提示，再更新列或请求数据。
+const afterPickerPaint = () => new Promise(resolve => {
   requestAnimationFrame(() => requestAnimationFrame(resolve))
 })
-const applyModelSelection = async () => {
-  if (modelDropdownOpen || applyingModelSelection.value) return
-  const previous = selectedModels.value
-  const next = new Set(tempSelectedModels.value)
+const applyPickerSelection = async (current, values, message, refresh) => {
+  if (applyingPicker.value) return
+  const previous = current.value
+  const next = new Set(values)
   if (next.size === previous.length && previous.every(id => next.has(id))) return
-  applyingModelSelection.value = true
+  pickerLoadingText.value = message
   try {
     await nextTick()
-    await afterModelPaint()
-    if (selectedModels.value !== previous || !configReady.value || !configPageRef.value) return
-    selectedModels.value = [...next]
+    await afterPickerPaint()
+    if (current.value !== previous || !configPageRef.value) return
+    if (current === selectedModels && !configReady.value) return
+    current.value = [...next]
     currentPage.value = 1
+    if (refresh) await refresh()
     await nextTick()
-    await afterModelPaint()
+    await afterPickerPaint()
   } finally {
-    applyingModelSelection.value = false
+    pickerLoadingText.value = ''
   }
+}
+
+const applyModelSelection = () => {
+  if (!modelDropdownOpen) return applyPickerSelection(selectedModels, tempSelectedModels.value, '正在更新机型配置…')
 }
 
 const onModelDropdownVisibleChange = (visible) => {
@@ -2652,39 +2647,40 @@ const selectMatchingModels = () => {
   }
 }
 
-// 记录下拉打开时的系列选择，用于比较是否真的变化
-const prevSelectedSeries = ref([])
-
-// 系列下拉 visible-change 事件：收起时才真正刷新数据
-const onSeriesDropdownVisibleChange = (visible) => {
-  if (!visible) {
-    // 下拉收起，检查选择是否真的变了
-    const prev = prevSelectedSeries.value
-    const curr = selectedSeries.value
-    const changed = prev.length !== curr.length || prev.some(id => !curr.includes(id)) || curr.some(id => !prev.includes(id))
-    if (changed) {
-      handleSeriesSelect(curr)
+// 打开时暂存勾选，收起时统一应用。关闭状态直接删除标签也走同一更新流程。
+const createDeferredPicker = (current, message, refresh) => {
+  const pending = ref(null)
+  let open = false
+  const apply = async values => {
+    try {
+      await applyPickerSelection(current, values, message, refresh)
+    } finally {
+      pending.value = null
     }
-  } else {
-    // 下拉打开，记录当前选择
-    prevSelectedSeries.value = [...selectedSeries.value]
   }
+  const values = computed({
+    get: () => pending.value ?? current.value,
+    set: next => {
+      pending.value = next
+      if (!open) apply(next)
+    }
+  })
+  const onVisibleChange = visible => {
+    open = visible
+    if (visible) pending.value = [...current.value]
+    else if (pending.value) return apply(pending.value)
+  }
+  return { values, onVisibleChange }
 }
-
-// 处理系列选择变化
-const handleSeriesSelect = (val) => {
-  const ids = Array.isArray(val) ? val : [val]
-  if (ids.length === 0) {
+const { values: seriesPickerValues, onVisibleChange: onSeriesDropdownVisibleChange } =
+  createDeferredPicker(selectedSeries, '正在更新产品系列…', () => {
+    showDiffOnly.value = false
+    referenceModel.value = null
     saveSeriesSelection()
-    loadModels()
-    return
-  }
-  currentPage.value = 1
-  showDiffOnly.value = false
-  referenceModel.value = null
-  saveSeriesSelection()
-  loadModels()
-}
+    return loadModels()
+  })
+const { values: categoryPickerValues, onVisibleChange: onCategoryDropdownVisibleChange } =
+  createDeferredPicker(selectedCategories, '正在更新配置分类…', () => onFilterChange())
 
 // 加载产品型号（从所有选中系列并行加载）
 let modelLoadRequest = 0
@@ -5043,8 +5039,8 @@ const updateAllSelectDisplay = () => {
     el.style.display = ''
   })
 }
-watch(selectedSeries, updateAllSelectDisplay, { immediate: true })
-watch(selectedCategories, updateAllSelectDisplay, { immediate: true })
+watch(seriesPickerValues, updateAllSelectDisplay, { immediate: true })
+watch(categoryPickerValues, updateAllSelectDisplay, { immediate: true })
 watch(tempSelectedModels, updateAllSelectDisplay, { immediate: true })
 
 onMounted(() => {
@@ -5071,11 +5067,11 @@ onActivated(async () => {
 </script>
 
 <style scoped>
-:global(.config-model-picker.el-zoom-in-top-leave-active) {
+:global(.config-picker.el-zoom-in-top-leave-active) {
   visibility: hidden;
   transition: none;
 }
-.updating-models :deep(.el-loading-mask) {
+.updating-picker :deep(.el-loading-mask) {
   opacity: 1;
   transition: none;
 }

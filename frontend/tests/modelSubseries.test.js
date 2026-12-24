@@ -275,10 +275,10 @@ test('model picker batches shortcut and manual edits, skips unchanged closes and
  const selectedModels=ref([1]),tempSelectedModels=ref([]),currentPage=ref(3)
  const frames=[]
  const ctx={selectedModels,tempSelectedModels,currentPage,loadModelCombinations(){},
-  applyingModelSelection:ref(false),configReady:ref(true),configPageRef:ref({}),
-  nextTick:async()=>{},requestAnimationFrame:fn=>{frames.push([ctx.applyingModelSelection.value,updates]);fn()},
+  pickerLoadingText:ref(''),applyingPicker:computed(()=>Boolean(ctx.pickerLoadingText.value)),configReady:ref(true),configPageRef:ref({}),
+  nextTick:async()=>{},requestAnimationFrame:fn=>{frames.push([ctx.applyingPicker.value,updates]);fn()},
   allModelsMap:ref(new Map([[1,{}],[2,{}],[3,{}]])),modelFilterText:ref('A'),matchingSelectableModelIds:ref([2,3])}
- const code=source.slice(source.indexOf('let modelDropdownOpen ='),source.indexOf('const prevSelectedSeries ='))
+ const code=source.slice(source.indexOf('let modelDropdownOpen ='),source.indexOf('const createDeferredPicker ='))
  const picker=new Function(...Object.keys(ctx),code+';return {onModelDropdownVisibleChange,applyModelSelection,selectAllModels,clearAllModels,invertModelSelection,selectMatchingModels}')(...Object.values(ctx))
  let updates=0
  watch(selectedModels,()=>updates++,{flush:'sync'})
@@ -291,11 +291,11 @@ test('model picker batches shortcut and manual edits, skips unchanged closes and
  assert.equal(updates,0)
  assert.equal(currentPage.value,3)
  const closing=picker.onModelDropdownVisibleChange(false)
- assert.equal(ctx.applyingModelSelection.value,true)
+ assert.equal(ctx.applyingPicker.value,true)
  assert.equal(updates,0)
  await closing
  assert.deepEqual(frames,[[true,0],[true,0],[true,1],[true,1]])
- assert.equal(ctx.applyingModelSelection.value,false)
+ assert.equal(ctx.applyingPicker.value,false)
  assert.deepEqual(selectedModels.value,[2,3])
  assert.equal(updates,1)
  assert.equal(currentPage.value,1)
