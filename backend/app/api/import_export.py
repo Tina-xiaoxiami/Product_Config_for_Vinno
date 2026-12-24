@@ -1,6 +1,8 @@
 """
 导入导出 API
 """
+from collections import ChainMap
+
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Query
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -91,27 +93,85 @@ def parse_merged_cells(ws):
     return merged_cell_starts(ws)
 
 
-async def _load_unique_existing_items(db: AsyncSession, rows: list[dict]) -> dict[str, ConfigItem]:
-    """Load IPN identities without silently choosing between duplicate database rows."""
-    ipns = {row["ipn"] for row in rows if row["ipn"]}
-    if not ipns:
-        return {}
-    result = await db.execute(select(ConfigItem).where(func.trim(ConfigItem.ipn).in_(ipns)))
-    items_by_ipn: dict[str, list[ConfigItem]] = {}
-    for item in result.scalars().all():
-        normalized_ipn = str(item.ipn).strip()
-        items_by_ipn.setdefault(normalized_ipn, []).append(item)
-    ambiguous = next(
-        ((ipn, items) for ipn, items in items_by_ipn.items() if len(items) > 1),
-        None,
+def _validate_model_source_headers(structure) -> None:
+    """Report all same-name headers with different source IDs before any writes."""
+    for series, columns in structure:
+        headers = {}
+        for column in columns:
+            name, source = parse_model_header(column.raw_header)
+            if source:
+                headers.setdefault(name, {})[source] = f"{get_column_letter(column.start)}2"
+        conflicts = [
+            "、".join(cells.values()) for cells in headers.values() if len(cells) > 1
+        ]
+        if conflicts:
+            raise ValueError(
+                f"{series.name} 有 {len(conflicts)} 组同名机型的源编号不同，请核对第 2 行表头："
+                + "；".join(conflicts)
+            )
+
+
+async def _load_import_items(
+    db: AsyncSession, rows: list[dict], structure, patch_metadata: dict | None,
+) -> tuple[dict[str, ConfigItem], dict[str, dict[str, ConfigItem]]]:
+    """Resolve shared IPNs and unambiguous legacy per-series rows before writes."""
+    by_ipn = {row["ipn"]: row for row in rows if row["ipn"]}
+    shared = {}
+    scoped = {series.name: {} for series, _ in structure}
+    if not by_ipn:
+        return shared, scoped
+    result = await db.execute(
+        select(ConfigItem).where(func.trim(ConfigItem.ipn).in_(list(by_ipn)))
     )
-    if ambiguous:
-        ipn, items = ambiguous
-        raise HTTPException(
+    items_by_ipn: dict[str, list[ConfigItem]] = {}
+    for item in result.scalars():
+        items_by_ipn.setdefault(item.ipn.strip(), []).append(item)
+
+    # 旧版导入可能按系列重复建项。只有基础信息一致、各系列归属唯一时才能沿用。
+    duplicate_ids = {item.id for items in items_by_ipn.values() if len(items) > 1 for item in items}
+    owners: dict[int, set[str]] = {}
+    if duplicate_ids:
+        links = await db.execute(
+            select(ConfigValue.item_id, ProductSeries.name)
+            .join(ProductModel, ProductModel.id == ConfigValue.model_id)
+            .join(ProductSeries, ProductSeries.id == ProductModel.series_id)
+            .where(ConfigValue.item_id.in_(duplicate_ids))
+            .union(
+                select(ConfigDraft.item_id, ProductSeries.name)
+                .join(ProductSeries, ProductSeries.id == ConfigDraft.series_id)
+                .where(ConfigDraft.item_id.in_(duplicate_ids))
+            )
+        )
+        for item_id, series_name in links:
+            owners.setdefault(item_id, set()).add(series_name)
+
+    for ipn, items in items_by_ipn.items():
+        if len(items) == 1:
+            shared[ipn] = items[0]
+            continue
+        error = HTTPException(
             status_code=400,
             detail=f"IPN {ipn} 在数据库中对应 {len(items)} 条配置项，无法安全导入",
         )
-    return {ipn: items[0] for ipn, items in items_by_ipn.items()}
+        row = by_ipn[ipn]
+        fingerprint = config_item_fingerprint(row)
+        by_series = {}
+        for item in items:
+            if item.id not in owners or config_item_fingerprint(item) != fingerprint:
+                raise error
+            for name in owners[item.id]:
+                if name in by_series:
+                    raise error
+                by_series[name] = item
+        for name, mapping in scoped.items():
+            if name not in by_series:
+                raise error
+            if patch_metadata:
+                ref = patch_metadata["item_refs"].get(row["row_idx"])
+                if not ref or ref["id"] != by_series[name].id:
+                    raise error
+            mapping[ipn] = by_series[name]
+    return shared, scoped
 
 
 async def _validate_patch_scope_readonly(
@@ -236,10 +296,12 @@ async def _execute_import(
             fallback_name=series_name or Path(file.filename).stem,
             merged_info=merged_info,
         )
+        _validate_model_source_headers(structure)
         parsed_rows = parse_config_rows(ws)
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
-    validated_existing_items = await _load_unique_existing_items(db, parsed_rows)
+    # 同一工作簿的各系列共享 IPN，后续系列也要复用本次新建的配置项。
+    shared_items, scoped_items = await _load_import_items(db, parsed_rows, structure, patch_metadata)
     await _validate_patch_scope_readonly(db, structure, parsed_rows, patch_metadata)
 
     results = []
@@ -250,6 +312,7 @@ async def _execute_import(
     try:
         for series_info, parsed_models in structure:
             current_series_name = series_info.name
+            existing_items_map = ChainMap(shared_items, scoped_items[current_series_name])
 
             # 创建或获取产品系列
             series_result = await db.execute(
@@ -440,8 +503,6 @@ async def _execute_import(
             # 批量收集待创建的配置项和配置值
             items_to_create = parsed_rows
 
-            # 已在任何写入前验证 IPN 在数据库中只对应一个配置项。
-            existing_items_map = dict(validated_existing_items)
             patch_items_by_row = {}
             if patch_metadata:
                 refs = patch_metadata["item_refs"]
@@ -470,7 +531,6 @@ async def _execute_import(
             created_items = []
             changes = []  # 记录该系列的变更
             draft_changes = []  # 记录草稿级变更（用于创建 ConfigDraft）
-            processed_ipns = {}  # 跟踪本次导入已处理的 IPN，避免同文件内重复
 
             for item_data in items_to_create:
                 ipn_str = item_data['ipn']
@@ -487,23 +547,8 @@ async def _execute_import(
                         )
                     )
 
-                # 检查是否已存在（数据库中或本次导入中）
-                if patch_item is not None or no_ipn_snapshot_item is not None or (
-                    ipn_str and (ipn_str in existing_items_map or ipn_str in processed_ipns)
-                ):
-                    # 优先使用数据库中已存在的，否则使用本次导入创建的
-                    if patch_item is not None:
-                        item = patch_item
-                    elif no_ipn_snapshot_item is not None:
-                        item = no_ipn_snapshot_item
-                    elif ipn_str in existing_items_map:
-                        item = existing_items_map[ipn_str]
-                    else:
-                        item = processed_ipns[ipn_str]
-                        # 跳过重复项的处理，直接添加配置值
-                        created_items.append({"item": item, "data": item_data, "change_type": change_type})
-                        continue
-
+                item = patch_item or no_ipn_snapshot_item or existing_items_map.get(ipn_str)
+                if item is not None:
                     # 检查是否有字段变化
                     has_changes = (
                         item.rd_name != item_data['rd_name'] or
@@ -545,7 +590,6 @@ async def _execute_import(
                     # 记录到已处理字典中
                     if ipn_str:
                         existing_items_map[ipn_str] = item
-                        processed_ipns[ipn_str] = item
 
                 created_items.append({"item": item, "data": item_data, "change_type": change_type})
                 items_created += 1
@@ -784,12 +828,6 @@ async def _execute_import(
 
             # 构建 item_id → item 映射（用于后续查询）
             all_items_by_id = {}
-            for item in existing_items_map.values():
-                if item and item.id:
-                    all_items_by_id[item.id] = item
-            for item in processed_ipns.values():
-                if item and item.id:
-                    all_items_by_id[item.id] = item
             for item_info in created_items:
                 item = item_info["item"]
                 if item and item.id:
@@ -961,10 +999,7 @@ async def _execute_import(
                 desired_pair_types = {
                     (pair_item.id, models_by_name[pair_model_name].id): "create"
                     for pair_ipn, pair_model_name in pairs_to_create
-                    if (pair_item := (
-                        existing_items_map.get(pair_ipn)
-                        or processed_ipns.get(pair_ipn)
-                    )) is not None
+                    if (pair_item := existing_items_map.get(pair_ipn)) is not None
                     and pair_item.id
                     and pair_model_name in models_by_name
                 }
@@ -1066,7 +1101,7 @@ async def _execute_import(
                 # 或被快照标记为"全 N/A"（视为无数据）的配对
                 for (pair_ipn, pair_model_name) in pairs_to_create:
                     # 查找 ConfigItem
-                    pair_item = existing_items_map.get(pair_ipn) or processed_ipns.get(pair_ipn)
+                    pair_item = existing_items_map.get(pair_ipn)
                     if not pair_item or not pair_item.id:
                         continue
                     # 查找 ProductModel
@@ -1143,18 +1178,23 @@ async def _execute_import(
                     if del_ipns:
                         # 先收集内存中已有的
                         for ipn in del_ipns:
-                            item = existing_items_map.get(ipn) or processed_ipns.get(ipn)
+                            item = existing_items_map.get(ipn)
                             if item and item.id:
                                 del_items_by_ipn[ipn] = item
                         # 再查库中遗漏的
                         missing_ipns = del_ipns - set(del_items_by_ipn.keys())
                         if missing_ipns:
                             del_items_result = await db.execute(
-                                select(ConfigItem).where(ConfigItem.ipn.in_(missing_ipns))
+                                select(ConfigItem).where(func.trim(ConfigItem.ipn).in_(missing_ipns))
                             )
-                            for item in del_items_result.scalars().all():
-                                if item.ipn:
-                                    del_items_by_ipn[item.ipn] = item
+                            for item in del_items_result.scalars():
+                                ipn = item.ipn.strip()
+                                if ipn in del_items_by_ipn:
+                                    raise HTTPException(
+                                        status_code=400,
+                                        detail=f"缺失行 IPN {ipn} 对应多条配置项，无法安全生成删除草稿",
+                                    )
+                                del_items_by_ipn[ipn] = item
                     # 批量查 ProductModel
                     del_models_by_name = {m.name: m for m in models}
                     missing_model_names = del_model_names - set(del_models_by_name.keys())
@@ -1819,10 +1859,11 @@ async def _preview_workbook_summary(
             fallback_name=Path(file.filename).stem,
             merged_info=merged_info,
         )
+        _validate_model_source_headers(structure)
         parsed_rows = parse_config_rows(ws)
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
-    await _load_unique_existing_items(db, parsed_rows)
+    await _load_import_items(db, parsed_rows, structure, patch_metadata)
     await _validate_patch_scope_readonly(db, structure, parsed_rows, patch_metadata)
 
     # 解析结果
