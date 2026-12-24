@@ -3,7 +3,9 @@
 """
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func
+from sqlalchemy import select, func, update
+from sqlalchemy.exc import IntegrityError
+from app.services.whitepaper_subseries import rename_series_references, SubseriesSourceError, SubseriesConflictError
 from typing import List
 
 from app.database import get_db
@@ -72,10 +74,28 @@ async def update_series(
     if not series:
         raise HTTPException(status_code=404, detail="产品系列不存在")
 
-    if data.name:
-        series.name = data.name
-
-    await db.commit()
+    old = series.name
+    if data.previous_name is not None and data.previous_name != old:
+        raise HTTPException(status_code=409, detail="系列已改名，请刷新后重试")
+    if data.name is None or data.name.strip() == old:
+        return series
+    name = data.name.strip()
+    if not name or len(name) > 200:
+        raise HTTPException(status_code=422, detail="系列名称需为 1–200 个字符")
+    try:
+        result = await db.execute(update(ProductSeries).where(
+            ProductSeries.id == series_id, ProductSeries.name == old
+        ).values(name=name))
+        if not result.rowcount:
+            raise HTTPException(status_code=409, detail="系列已变化，请刷新后重试")
+        with rename_series_references(old, name):
+            await db.commit()
+    except IntegrityError as error:
+        raise HTTPException(status_code=409, detail="此系列已存在") from error
+    except (SubseriesConflictError, SubseriesSourceError) as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except OSError as error:
+        raise HTTPException(status_code=500, detail="共享分组更新失败，请检查文件权限") from error
     await db.refresh(series)
     return series
 

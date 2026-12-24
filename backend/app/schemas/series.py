@@ -15,6 +15,7 @@ class ProductSeriesCreate(ProductSeriesBase):
 
 
 class ProductSeriesUpdate(BaseModel):
+    previous_name: Optional[str] = None
     name: Optional[str] = None
 
 

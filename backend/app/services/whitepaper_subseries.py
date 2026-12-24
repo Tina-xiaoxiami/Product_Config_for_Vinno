@@ -393,21 +393,55 @@ def save_subseries_editor(groups, revision, models, parents, combinations=_OMITT
                 names)
             if combinations is not _OMITTED or 'sub_series_combinations' in document:
                 updated['sub_series_combinations'] = cleaned_combinations
-            path.parent.mkdir(parents=True, exist_ok=True)
-            mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o600
-            fd, temporary = tempfile.mkstemp(prefix='.subseries-', suffix='.json', dir=path.parent)
-            try:
-                with os.fdopen(fd, 'w', encoding='utf-8') as stream:
-                    os.chmod(temporary, mode)
-                    json.dump(updated, stream, ensure_ascii=False, indent=2)
-                    stream.write('\n')
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                os.replace(temporary, path)
-            finally:
-                if os.path.exists(temporary):
-                    os.unlink(temporary)
+            _write_document(path, updated)
             saved, saved_revision = _source_document(path)
             return _editor_view(saved, saved_revision, models, parents)
     except OSError as error:
         raise SubseriesSourceError('子系列保存失败，请检查共享工作区权限；当前编辑仍保留') from error
+
+
+def _write_document(path, updated):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o600
+    fd, temporary = tempfile.mkstemp(prefix='.subseries-', suffix='.json', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            os.chmod(temporary, mode)
+            json.dump(updated, stream, ensure_ascii=False, indent=2)
+            stream.write('\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+@contextmanager
+def rename_series_references(old, new):
+    """Update shared references after DB flush. Never hold a blocking file lock across await."""
+    path = subseries_path()
+    with _source_lock(path):
+        document, _ = _source_document(path)
+        changed = False
+        for group in document['sub_series']:
+            for item in [group, *group.get('model_refs', [])]:
+                if item.get('series', '').strip() == old:
+                    item['series'] = new
+                    changed = True
+            if old in group.get('series_names', []):
+                group['series_names'] = [new if value == old else value for value in group['series_names']]
+                changed = True
+        if changed:
+            original = path.read_bytes()
+            _write_document(path, document)
+            _, revision = _source_document(path)
+    try:
+        yield
+    except BaseException:
+        if changed:
+            with _source_lock(path):
+                if _source_document(path)[1] != revision:
+                    raise SubseriesConflictError('系列保存失败且共享分组已变化，请核对子系列归属')
+                _write_document(path, json.loads(original))
+        raise
