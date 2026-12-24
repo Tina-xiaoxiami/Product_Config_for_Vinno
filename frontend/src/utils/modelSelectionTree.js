@@ -50,11 +50,7 @@ export function buildModelSelectionTree(groups, combinations = [], definition) {
       groups: members.map(group => ({ ...group, key: JSON.stringify([combination.name, group.key]) }))
     }]
   })
-  // Keep unclassified models registered for selected labels and available through search.
-  // When combinations exist, omit their standalone headings from the initial view.
-  const remaining = groups.filter(group => !included.has(group.key)).map(group => ({
-    ...group, searchOnly: sections.length > 0 && !group.subseriesName
-  }))
+  const remaining = groups.filter(group => !included.has(group.key))
   if (remaining.length) sections.push({ key: 'standalone', groups: remaining })
   return sections
 }

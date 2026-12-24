@@ -93,25 +93,33 @@ test('combination count counts subseries identities rather than parent-series bu
 })
 
 
-test('combinations start expanded while subseries and standalone unclassified models stay hidden', () => {
- const a=app()
- a.modelSubseriesDefinition.value={combinations:[{name:'组合',sub_series:['URM']}]}
- const [combo,standalone]=a.modelSelectionTree.value
- assert.equal(a.isModelGroupExpanded(combo),true)
- assert.equal(a.isModelGroupExpanded(combo.groups[0]),false)
- const other=standalone.groups.find(group=>group.models.some(model=>model.id===43))
- assert.equal(other.searchOnly,true)
- assert.equal(a.isModelGroupExpanded(other),false)
- assert.equal(standalone.groups.find(group=>group.subseriesName==='非URM').searchOnly,false)
- assert.equal(a.primaryModelGroups.value.has(43),true)
- a.toggleModelGroup(combo);assert.equal(a.isModelGroupExpanded(combo),false)
- a.modelFilterText.value='9L';assert.equal(a.filteredModelGroups.value[0].models[0].id,43)
- assert.equal(a.isModelGroupExpanded(other),true)
- a.modelFilterText.value='';assert.equal(a.isModelGroupExpanded(combo),false)
- a.toggleModelGroup(combo);assert.equal(a.isModelGroupExpanded(combo),true)
- a.modelSubseriesDefinition.value={combinations:[]}
- assert.equal(a.modelSelectionTree.value[0].groups.some(group=>group.searchOnly),false)
- assert.match(source,/v-show="isModelSearchActive \|\| !group.searchOnly \|\| isModelGroupExpanded\(group\)"/)
+test('other models appear immediately beside combinations and can collapse independently', () => {
+ const a=app([
+  {seriesId:6,seriesName:'Tulip-China',models:[
+   {id:40,name:'常规机型',sub_series:['国内']},{id:43,name:'6P 全身应用版',sub_series:[]}]},
+  {seriesId:5,seriesName:'Tulip-Oversea',models:[
+   {id:50,name:'海外常规',sub_series:['海外']},{id:51,name:'9E-IND',sub_series:[]}]}
+ ])
+ a.modelSubseriesDefinition.value={combinations:[
+  {name:'国内组合',sub_series:['国内']},{name:'海外组合',sub_series:['海外']}
+ ]}
+ const [china,oversea,standalone]=a.filteredModelTree.value
+ const [domestic,foreign]=standalone.groups
+ assert.deepEqual(standalone.groups.map(g=>g.label),['Tulip-China / 其他机型','Tulip-Oversea / 其他机型'])
+ assert.ok([china,oversea,domestic,foreign].every(a.isModelGroupExpanded))
+ assert.equal(a.isModelGroupExpanded(china.groups[0]),false)
+ assert.deepEqual(standalone.groups.flatMap(g=>g.models.map(m=>m.id)),[43,51])
+ a.toggleModelGroup(domestic)
+ assert.equal(a.isModelGroupExpanded(domestic),false)
+ assert.equal(a.isModelGroupExpanded(foreign),true)
+ a.modelFilterText.value='6P'
+ assert.deepEqual(a.matchingSelectableModelIds.value,[43])
+ assert.equal(a.isModelGroupExpanded(domestic),true)
+ a.modelFilterText.value=''
+ assert.equal(a.isModelGroupExpanded(domestic),false)
+ a.toggleModelGroup(domestic)
+ assert.equal(a.isModelGroupExpanded(domestic),true)
+ assert.deepEqual(a.tempSelectedModels.value,[99])
 })
 
 
@@ -257,7 +265,8 @@ test('new searches and keyboard navigation reopen matches without changing brows
  assert.equal(a.isModelGroupExpanded(group),false)
 })
 
-test('a collapsed search-only group keeps its heading and toggle visible', () => {
- assert.ok(source.includes('v-show="isModelSearchActive || !group.searchOnly || isModelGroupExpanded(group)"'))
+test('group headings are always available without searching', () => {
+ assert.match(source,/<div v-for="group in section.groups" :key="group.key">/)
+ assert.doesNotMatch(source,/group\.searchOnly/)
  assert.ok(!source.includes(':aria-disabled="!!modelFilterText.trim()"'))
 })
