@@ -65,3 +65,53 @@ test('unclassified models are visible without searching across both markets', as
   expect(await page.evaluate(() => window.sawModelProgress)).toBe(true)
   await expect(page.getByText('正在更新机型配置…')).toBeHidden()
 })
+
+for (const hasExistingChanges of [true, false]) {
+  test(`exclude imported models from draft rows and totals, existing changes: ${hasExistingChanges}`, async ({ page }) => {
+    const items = ['OnlyNew', 'Shared', 'ExistingCreate', 'Unchanged'].map((name, index) => ({
+      id: index + 1, rd_name: name, ipn: String(index + 1), category: 'Optional Features',
+      model_values: { 11: {final_config:'O'}, 12: {final_config:'X'} }
+    }))
+    const drafts = [1, 2].map(item_id => ({item_id, model_id: 12, change_type: 'create'}))
+    if (hasExistingChanges) drafts.push(
+      {item_id: 2, model_id: 11, change_type: 'update', field_name: 'final_config', old_value: 'X', new_value: 'O'},
+      {item_id: 3, model_id: 11, change_type: 'create'}
+    )
+    await page.addInitScript(() => localStorage.setItem('config_series_selection', JSON.stringify({selected_ids: [1]})))
+    await page.route('**/api/**', route => {
+      const data = {
+        '/api/series': {items: [{id: 1, name: 'Test'}]},
+        '/api/models': {items: [{id: 11, name: 'Existing'}, {id: 12, name: 'Imported'}]},
+        '/api/models/subseries': {groups: [], combinations: []},
+        '/api/config/rows': {items, total: items.length},
+        '/api/drafts/batch/current/1': {exists: true, batch: {id: 'fixture', imported_model_ids: [12]}, drafts}
+      }
+      return route.fulfill({json: data[new URL(route.request().url()).pathname] || {}})
+    })
+    await page.goto('/config')
+    const selector = page.locator('.select-all-wrapper').nth(1)
+    await expect(selector.getByRole('combobox')).toBeEnabled()
+    await selector.locator('.el-select__wrapper').click()
+    await page.locator('.el-popper.model-select-dropdown:visible').getByRole('button', {name: '全选', exact: true}).click()
+    await page.locator('.toolbar-card').click({position:{x:5,y:5}})
+    const bar = page.locator('.draft-bar')
+    const grid = page.locator('.config-table-card')
+    const checkbox = bar.getByRole('checkbox', {name: /排除新增机型/})
+    await expect(grid.getByText('OnlyNew', {exact: true}).first()).toBeVisible()
+    await checkbox.check()
+    await expect(bar.getByText('全部草稿 ' + (hasExistingChanges ? 2 : 0))).toBeVisible()
+    await expect(grid.getByText('OnlyNew', {exact: true})).toHaveCount(0)
+    await expect(grid.getByText('Unchanged', {exact: true})).toHaveCount(0)
+    if (hasExistingChanges) {
+      await expect(bar.getByText('新增 1')).toBeVisible()
+      await expect(bar.getByText('修改 1')).toBeVisible()
+      await expect(grid.getByText('Shared', {exact: true}).first()).toBeVisible()
+      await expect(grid.getByText('ExistingCreate', {exact: true}).first()).toBeVisible()
+      await bar.getByText('查看列表').click()
+      await expect(bar.locator('.draft-item-row')).toHaveCount(2)
+    }
+    await bar.getByText('显示全部').click()
+    await expect(checkbox).not.toBeChecked()
+    await expect(grid.getByText('OnlyNew', {exact: true}).first()).toBeVisible()
+  })
+}

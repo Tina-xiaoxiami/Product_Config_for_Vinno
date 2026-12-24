@@ -265,7 +265,7 @@
 
     <!-- 草稿状态栏 -->
     <transition name="el-zoom-in-top">
-      <el-card v-if="draftItemSummary.total > 0" class="draft-bar" shadow="never" :inert="configLoading || reviewInteractionLocked || !!configLoadError">
+      <el-card v-if="draftItemSummary.total > 0 || draftFilterMode" class="draft-bar" shadow="never" :inert="configLoading || reviewInteractionLocked || !!configLoadError">
         <div class="draft-info">
           <el-icon><EditPen /></el-icon>
           <span>当前筛选内 <strong>{{ draftItemSummary.total }}</strong> 个配置项有变更：</span>
@@ -304,6 +304,10 @@
           >
             删除 {{ draftItemSummary.delete }}
           </el-tag>
+          <label v-if="selectedImportedCount || excludeImportedModels" class="draft-exclude-models">
+            <input type="checkbox" :checked="excludeImportedModels" @change="toggleImportedModelFilter" />
+            排除新增机型（{{ selectedImportedCount }}）
+          </label>
           <el-button
             v-if="draftFilterMode"
             type="primary"
@@ -327,7 +331,10 @@
           </div>
         </div>
 
-        <div class="draft-count-note">配置项按行去重；同一项可同时包含新增、修改或删除，分类数量不能直接相加。</div>
+        <div class="draft-count-note">
+          <span v-if="excludeImportedModels">仅统计原有机型的草稿。提交和废弃范围不受此筛选影响。</span>
+          <span v-else>配置项按行去重，同一项可同时包含新增、修改或删除，分类数量不能直接相加。</span>
+        </div>
 
         <!-- 机型筛选栏（默认隐藏） -->
         <div v-if="draftModels.length > 0 && showModelBar" class="draft-model-bar">
@@ -1851,8 +1858,17 @@ const selectedDraftModelIds = ref(new Set())  // 选中的机型ID（按机型�
 const draftModelIdSet = ref(new Set())  // 后端返回的实际有变更的机型ID，用于避免从key解析
 const draftExpanded = ref(false)  // 草稿项列表是否展开
 const showModelBar = ref(false)  // 按机型提��栏是否展开
+// 按导入批次记录的机型 ID 筛选，保留原有机型新增的配置项。
+const importedDraftModelIds = ref(new Set())
+const excludeImportedModels = ref(false)
+const selectedImportedCount = computed(() =>
+  selectedModels.value.filter(id => importedDraftModelIds.value.has(id)).length
+)
+const draftScopeModelIds = computed(() => new Set(selectedModels.value.filter(id =>
+  !excludeImportedModels.value || !importedDraftModelIds.value.has(id)
+)))
 const draftItemSummary = computed(() => {
-  const selectedSet = new Set(selectedModels.value)
+  const selectedSet = draftScopeModelIds.value
   // 没选机型时统计均为0
   if (selectedSet.size === 0) {
     return { total: 0, create: 0, update: 0, delete: 0 }
@@ -1937,7 +1953,7 @@ const visibleConfigFields = computed(() => {
 
 // 草稿项列表（去重，每项一行，含名称信息）
 const draftItems = computed(() => {
-  const selectedSet = new Set(selectedModels.value)
+  const selectedSet = draftScopeModelIds.value
   if (selectedSet.size === 0) return []
   // 基于 baseFilteredData 统计可见项（排除草稿筛选，统计数字不随草稿标签变化）
   const visibleItemIds = new Set(baseFilteredData.value.map(r => r.id))
@@ -2078,7 +2094,7 @@ function _computeFilteredData(skipDraftFilter = false) {
 
   // 草稿筛选（统计场景跳过此阶段）
   if (!skipDraftFilter && draftFilterMode.value) {
-    const selectedSet = new Set(selectedModels.value)
+    const selectedSet = draftScopeModelIds.value
     const visibleFields = visibleConfigFields.value
     data = filterByDraftMode(data, (row) => {
       const types = new Set()
@@ -2948,7 +2964,7 @@ const resetActiveFilters = async () => {
   clearTimeout(searchTimer)
   searchText.value = ''
   selectedCategories.value = [...categoryOptions]
-  draftFilterMode.value = false; draftFilters.value = new Set()
+  clearDraftFilter()
   showDiffOnly.value = false; showRdIncomplete.value = false
   for (const key of Object.keys(fieldFilters)) { fieldFilters[key] = []; pendingFieldFilters[key] = [] }
   await onFilterChange()
@@ -3001,6 +3017,7 @@ const initDraft = async () => {
   const deleteModelMap = new Map()
   const infoMap = new Map()
   const modelIdSet = new Set()
+  const importedIds = new Set()
 
   for (const seriesId of seriesIds) {
     try {
@@ -3010,6 +3027,7 @@ const initDraft = async () => {
         if (!isCurrent()) return false
         if (res?.exists) {
           batchId = res.batch.id
+          for (const id of res.batch.imported_model_ids || []) importedIds.add(id)
           // 恢复草稿变更记录
           for (const d of (res.drafts || [])) {
             if (d.item_id && !infoMap.has(d.item_id)) {
@@ -3091,6 +3109,8 @@ const initDraft = async () => {
   newItemIds.value = new Set(createModelMap.keys())
   deletedItemIds.value = new Set(deleteModelMap.keys())
   draftModelIdSet.value = modelIdSet
+  importedDraftModelIds.value = importedIds
+  if (excludeImportedModels.value && !importedIds.size) clearDraftFilter()
   configReady.value = success
   return success
 }
@@ -3765,11 +3785,18 @@ const confirmCreateVersion = async () => {
 
 // 提交草稿
 // 切换草稿筛选（使用共享 composable）
+const toggleImportedModelFilter = () => {
+  excludeImportedModels.value = !excludeImportedModels.value
+  if (!draftFilterMode.value) _toggleDraftFilter('all')
+  currentPage.value = 1
+}
 const toggleDraftFilter = (type) => {
   _toggleDraftFilter(type)
+  if (!draftFilterMode.value) excludeImportedModels.value = false
   currentPage.value = 1
 }
 const clearDraftFilter = () => {
+  excludeImportedModels.value = false
   _clearDraftFilter()
   currentPage.value = 1
 }
@@ -5191,6 +5218,15 @@ onActivated(async () => {
 .clickable-tag:hover {
   transform: scale(1.05);
 }
+
+.draft-exclude-models {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.draft-exclude-models input { margin: 0; cursor: pointer; }
 
 .draft-info strong {
   font-size: 14px;

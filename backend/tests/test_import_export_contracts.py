@@ -1879,6 +1879,9 @@ async def test_discard_removes_only_models_created_by_import_and_allows_reimport
     await import_excel(_upload(_workbook([("China", "Extra")])), db=db)
     batch_id = await db.scalar(select(DraftBatch.id).where(DraftBatch.status == "draft"))
     assert await db.scalar(select(func.count()).select_from(ProductModel)) == 4
+    from app.api.drafts import get_current_draft_batch
+    batch = (await get_current_draft_batch(1, db))["batch"]
+    assert set(batch["imported_model_ids"]) == set(await db.scalars(select(ProductModel.id))) - {1, 2}
     if multi:
         response = await batch_discard_drafts(BatchDiscardRequest(batch_ids=[batch_id]), db)
         assert response.discarded_count == 1, response
@@ -1933,6 +1936,7 @@ async def test_discard_import_with_only_na_model(db):
     batch = (await get_current_draft_batch(1, db))["batch"]
     assert batch["total_count"] == 0
     assert batch["imported_model_count"] == 1
+    assert batch["imported_model_ids"] == [await db.scalar(select(ProductModel.id))]
     await discard_draft_batch(batch["id"], db)
     assert await db.scalar(select(ProductModel.id)) is None
 
