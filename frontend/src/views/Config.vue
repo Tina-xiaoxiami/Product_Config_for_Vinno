@@ -1270,7 +1270,6 @@ const toggleModelTreeSelection = node => {
     else selected.add(id)
   }
   tempSelectedModels.value = [...selected]
-  applyModelSelection()
 }
 
 const primaryModelGroups = computed(() => primaryModelOccurrences(filteredModelTree.value, isModelGroupExpanded))
@@ -1283,7 +1282,6 @@ const toggleTreeModel = id => {
   tempSelectedModels.value = tempSelectedModels.value.includes(id)
     ? tempSelectedModels.value.filter(value => value !== id)
     : [...tempSelectedModels.value, id]
-  applyModelSelection()
 }
 
 // Refresh shared combinations when opening; late responses cannot replace a newer request.
@@ -2570,37 +2568,40 @@ const clearAllSeries = () => {
   handleSeriesSelect([])
 }
 
-// 机型选择即时生效，快捷选择与手动勾选使用相同入口。
-const applyModelSelection = () => { selectedModels.value = [...tempSelectedModels.value]; currentPage.value = 1 }
+// 下拉内只改临时勾选，收起后一次性更新表格。关闭时删除标签仍即时生效。
+let modelDropdownOpen = false
+const applyModelSelection = () => {
+  if (modelDropdownOpen) return
+  const next = new Set(tempSelectedModels.value)
+  if (next.size === selectedModels.value.length && selectedModels.value.every(id => next.has(id))) return
+  selectedModels.value = [...next]
+  currentPage.value = 1
+}
 
-// 机型下拉打开时同步当前选择
 const onModelDropdownVisibleChange = (visible) => {
-  if (!visible) {
-    applyModelSelection()
-  } else {
-    // 打开时用当前生效的选择初始化临时值
+  modelDropdownOpen = visible
+  if (visible) {
     tempSelectedModels.value = [...selectedModels.value]
     loadModelCombinations()
+  } else {
+    applyModelSelection()
   }
 }
 
 // 机型全选
 const selectAllModels = () => {
   tempSelectedModels.value = Array.from(allModelsMap.value.keys())
-  applyModelSelection()
 }
 
 // 机型取消全选
 const clearAllModels = () => {
   tempSelectedModels.value = []
-  applyModelSelection()
 }
 
 // 机型反选
 const invertModelSelection = () => {
   const currentSet = new Set(tempSelectedModels.value)
   tempSelectedModels.value = Array.from(allModelsMap.value.keys()).filter(id => !currentSet.has(id))
-  applyModelSelection()
 }
 
 // 选中所有匹配搜索文本的型号
@@ -2612,7 +2613,6 @@ const selectMatchingModels = () => {
     const current = new Set(tempSelectedModels.value)
     for (const id of matched) current.add(id)
     tempSelectedModels.value = Array.from(current)
-    applyModelSelection()
   }
 }
 
