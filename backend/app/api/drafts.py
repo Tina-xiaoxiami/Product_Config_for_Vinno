@@ -1,9 +1,9 @@
 """
 草稿管理 API
 """
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from typing import Optional
 from copy import deepcopy
@@ -73,7 +73,11 @@ def _set_batch_counts(batch: DraftBatch, counts: dict[str, int]) -> None:
 
 async def _refresh_batch_counts(db: AsyncSession, batch: DraftBatch) -> dict[str, int]:
     await db.flush()
-    counts = _draft_counts(await _drafts_for_batch(db, batch.id))
+    grouped = dict((await db.execute(
+        select(ConfigDraft.change_type, func.count()).where(ConfigDraft.batch_id == batch.id)
+        .group_by(ConfigDraft.change_type)
+    )).all())
+    counts = {"total": sum(grouped.values()), **{kind: grouped.get(kind, 0) for kind in CHANGE_TYPES}}
     _set_batch_counts(batch, counts)
     return counts
 
@@ -141,14 +145,18 @@ async def _validate_target(
     item_id: Optional[int],
     model_id: Optional[int],
 ) -> tuple[ConfigItem, ProductModel]:
+    item = await db.get(ConfigItem, item_id) if item_id is not None else None
+    model = await db.get(ProductModel, model_id) if model_id is not None else None
+    return _check_target(batch, series_id, item_id, model_id, item, model)
+
+
+def _check_target(batch, series_id, item_id, model_id, item, model):
     if batch.status != "draft":
         raise HTTPException(status_code=400, detail="草稿批次不是待编辑状态")
     if series_id != batch.series_id:
         raise HTTPException(status_code=400, detail="草稿系列与批次系列不一致")
     if item_id is None or model_id is None:
         raise HTTPException(status_code=400, detail="草稿必须指定配置项和机型")
-    item = await db.get(ConfigItem, item_id)
-    model = await db.get(ProductModel, model_id)
     if not item:
         raise HTTPException(status_code=400, detail="配置项不存在")
     if not model:
@@ -385,110 +393,118 @@ async def create_draft(
     data: ConfigDraftCreate,
     db: AsyncSession = Depends(get_db)
 ):
-    """创建草稿项"""
-    batch = await db.get(DraftBatch, data.batch_id)
-    if not batch:
-        raise HTTPException(status_code=404, detail="草稿批次不存在")
-    item, _ = await _validate_target(
-        db, batch, data.series_id, data.item_id, data.model_id
-    )
-    if data.change_type == "update" and data.field_name is None:
+    """单格和整行共用基线、撤销及工作值同步规则。"""
+    return (await _save_draft_row(db, [data]))[0]
+
+
+@router.post("/draft/row")
+async def save_draft_row(
+    changes: list[ConfigDraftCreate] = Body(..., min_length=1, max_length=512),
+    db: AsyncSession = Depends(get_db),
+):
+    """同一批次的一行字段一次提交，结果顺序与请求一致。"""
+    if any(change.field_name is None for change in changes):
+        raise HTTPException(status_code=400, detail="批量保存必须指定配置字段")
+    return await _save_draft_row(db, changes)
+
+
+async def _save_draft_row(db: AsyncSession, changes: list[ConfigDraftCreate]) -> list[dict]:
+    first = changes[0]
+    if any((c.batch_id, c.item_id) != (first.batch_id, first.item_id) for c in changes):
+        raise HTTPException(status_code=400, detail="只能同时保存同一批次的同一配置行")
+    keys = {(c.model_id, c.field_name) for c in changes}
+    if len(keys) != len(changes):
+        raise HTTPException(status_code=400, detail="同一配置位置不能重复保存")
+    if any(c.change_type == "update" and c.field_name is None for c in changes):
         raise HTTPException(status_code=400, detail="更新草稿必须指定配置字段")
 
-    existing_drafts = await drafts_for_business_key(
-        db,
-        batch_id=data.batch_id,
-        item_id=data.item_id,
-        model_id=data.model_id,
-        field_name=data.field_name,
-    )
+    batch = await db.get(DraftBatch, first.batch_id, with_for_update=True)
+    if not batch:
+        raise HTTPException(status_code=404, detail="草稿批次不存在")
+    model_ids = {c.model_id for c in changes}
+    item = await db.get(ConfigItem, first.item_id) if first.item_id is not None else None
+    models = {m.id: m for m in await db.scalars(
+        select(ProductModel).where(ProductModel.id.in_(model_ids))
+    )}
+    for change in changes:
+        _check_target(batch, change.series_id, change.item_id, change.model_id,
+                      item, models.get(change.model_id))
+
+    drafts = await db.scalars(select(ConfigDraft).where(
+        ConfigDraft.batch_id == batch.id, ConfigDraft.item_id == item.id,
+        ConfigDraft.model_id.in_(model_ids),
+    ))
+    targets = [d for d in drafts if (d.model_id, d.field_name) in keys]
     try:
-        existing_drafts = await consolidate_identical_drafts(db, existing_drafts)
+        targets = await consolidate_identical_drafts(db, targets)
     except DraftIntegrityError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
-    existing = existing_drafts[0] if existing_drafts else None
-    if existing:
-        if data.field_name is not None and (
-            normalize_config_comparison_value(data.new_value)
-            == normalize_config_comparison_value(existing.old_value)
-        ):
-            original_value = existing.old_value
-            await _sync_config_value(
-                db, data.model_copy(update={"new_value": original_value})
-            )
-            await db.delete(existing)
-            await _refresh_batch_counts(db, batch)
-            await _commit_draft_edit(db)
-            return {
-                "message": "已恢复原值，草稿已移除", "draft_id": None,
-                "removed": True, "current_value": original_value,
-            }
-        # old_value 是首次编辑前的权威基线，重复编辑不可覆盖。
-        existing.new_value = data.new_value
-        existing.change_type = data.change_type
-        await _sync_config_value(db, data)
-        await _refresh_batch_counts(db, batch)
-        await _commit_draft_edit(db)
-        return {"message": "草稿已更新", "draft_id": existing.id}
+    existing = {(d.model_id, d.field_name): d for d in targets}
+    values = {v.model_id: v for v in await db.scalars(select(ConfigValue).where(
+        ConfigValue.item_id == item.id, ConfigValue.model_id.in_(model_ids),
+    ))}
+    # 对尚无工作行的机型，先固定所有字段的发布基线，避免第一个字段的
+    # 新建操作让同机型其余字段丢失快照值。
+    missing = {c.model_id for c in changes if c.field_name and c.model_id not in values
+               and (c.model_id, c.field_name) not in existing}
+    baseline = {}
+    if missing:
+        snapshot = await _latest_snapshot(db, batch.series_id)
+        baseline = {mid: _snapshot_pair(snapshot, item, mid) or {} for mid in missing}
 
-    old_value = None
-    if data.field_name is not None:
-        value = await _config_value(db, data.item_id, data.model_id)
-        if value is not None:
-            old_value = getattr(value, data.field_name)
+    results = []
+    for data in changes:
+        mid, field = data.model_id, data.field_name
+        draft = existing.get((mid, field))
+        value = values.get(mid)
+        if draft:
+            old_value = draft.old_value
+        elif mid in baseline:
+            old_value = baseline[mid].get(field)
         else:
-            baseline = _snapshot_pair(
-                await _latest_snapshot(db, batch.series_id), item, data.model_id
-            )
-            old_value = baseline.get(data.field_name) if baseline else None
-        if (
+            old_value = getattr(value, field) if value and field else None
+
+        restored = field is not None and (
             normalize_config_comparison_value(data.new_value)
             == normalize_config_comparison_value(old_value)
-        ):
-            # Preserve the authority's raw empty representation and skip a false
-            # field draft. A missing working row may still need its snapshot value.
-            if value is None and old_value is not None:
-                await _sync_config_value(
-                    db, data.model_copy(update={"new_value": old_value})
-                )
-            await _refresh_batch_counts(db, batch)
-            await _commit_draft_edit(db)
-            return {
-                "message": "配置未变化", "draft_id": None,
-                "unchanged": True, "current_value": old_value,
-            }
-    draft = ConfigDraft(
-        series_id=batch.series_id,
-        batch_id=batch.id,
-        change_type=data.change_type,
-        item_id=data.item_id,
-        model_id=data.model_id,
-        field_name=data.field_name,
-        new_value=data.new_value,
-        old_value=old_value
-    )
-    db.add(draft)
-    await _sync_config_value(db, data)
-    await _refresh_batch_counts(db, batch)
-    await _commit_draft_edit(db)
-    await db.refresh(draft)
-    return {"message": "草稿已保存", "draft_id": draft.id}
-
-
-async def _sync_config_value(db, data):
-    """将草稿的 new_value 同步写入 DB ConfigValue"""
-    if not data.field_name:
-        return
-    cv = await _config_value(db, data.item_id, data.model_id)
-    if cv:
-        setattr(cv, data.field_name, data.new_value)
-    else:
-        cv = ConfigValue(
-            item_id=data.item_id,
-            model_id=data.model_id,
         )
-        setattr(cv, data.field_name, data.new_value)
-        db.add(cv)
+        if restored:
+            if draft:
+                await db.delete(draft)
+            results.append({
+                "message": "已恢复原值，草稿已移除" if draft else "配置未变化",
+                "draft_id": None, "current_value": old_value,
+                ("removed" if draft else "unchanged"): True,
+            })
+        else:
+            message = "草稿已更新" if draft else "草稿已保存"
+            if not draft:
+                draft = ConfigDraft(
+                    batch_id=batch.id, series_id=batch.series_id, item_id=item.id,
+                    model_id=mid, field_name=field, old_value=old_value,
+                )
+                db.add(draft)
+            draft.new_value = data.new_value
+            draft.change_type = data.change_type
+            results.append({"message": message, "draft": draft})
+
+        if field and (not restored or draft or (mid in baseline and old_value is not None)):
+            if value is None:
+                value = ConfigValue(item_id=item.id, model_id=mid)
+                values[mid] = value
+                db.add(value)
+            setattr(value, field, old_value if restored else data.new_value)
+
+    try:
+        await _refresh_batch_counts(db, batch)
+    except IntegrityError as error:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="同一配置位置已被并发更新，请刷新草稿后重试") from error
+    for result in results:
+        if "draft" in result:
+            result["draft_id"] = result.pop("draft").id
+    await _commit_draft_edit(db)
+    return results
 
 
 async def _rewind_snapshot_for_remaining_drafts(

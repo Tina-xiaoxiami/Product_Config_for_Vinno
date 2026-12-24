@@ -1139,7 +1139,7 @@ import { useRouter } from 'vue-router'
 import { applySharedMemberships } from '../utils/modelManagementGroups'
 import { buildModelSelectionTree, filterModelSelectionTree, primaryModelOccurrences } from '../utils/modelSelectionTree'
 import SubseriesCombinations from '../components/SubseriesCombinations.vue'
-import { draftBaseline, draftWorkingValue, updateDraftStats } from '../utils/configDraftHelpers'
+import { draftBaseline, draftWorkingValue, updateDraftStats, createRowDraftWriter } from '../utils/configDraftHelpers'
 import { ref, reactive, computed, onMounted, onActivated, onUnmounted, nextTick, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Search, Upload, Download, DocumentChecked, EditPen, Setting, CopyDocument, Delete, DocumentCopy, InfoFilled, View, ArrowDown, Filter } from '@element-plus/icons-vue'
@@ -1149,7 +1149,7 @@ import { useDraftFilter } from '../utils/useDraftFilter'
 import { buildModelSelectionGroup, resolveGroupSeries, resolveGroupModels, loadModelSelectionGroups, saveModelSelectionGroups } from '../utils/modelSelectionGroups'
 import {
   getSeriesList, getModels, getConfigRows, getSubseries,
-  getCurrentDraftBatch, createDraftBatch, createDraft,
+  getCurrentDraftBatch, createDraftBatch, createDraft, createDraftRow,
   submitDraftBatch, deleteDraftByKey,
   importExcel, exportExcel, exportOriginalExcel, createVersion,
   getEnumValues, previewImportBatch, previewDraftSubmission,
@@ -3209,7 +3209,7 @@ const hasPendingDraftCellOperation = (row, modelId, field) => {
   return Boolean(state?.pending)
 }
 
-const enqueueDraftCellOperation = (context, operation) => {
+const enqueueDraftCellOperation = (context, operation, deferFeedback = false) => {
   let state = draftCellOperations.get(context.operationKey)
   if (!state) {
     state = {
@@ -3225,7 +3225,7 @@ const enqueueDraftCellOperation = (context, operation) => {
   context.sequence = ++draftSaveFeedback.sequence
   state.pending++
   state.context = context
-  refreshSaveFeedback()
+  if (!deferFeedback) refreshSaveFeedback()
   const isLatest = () => draftCellOperations.get(context.operationKey) === state && state.generation === generation
   const result = state.tail.then(() => operation(isLatest, state))
   state.tail = result.catch(() => undefined)
@@ -3238,7 +3238,7 @@ const enqueueDraftCellOperation = (context, operation) => {
       } else {
         draftSaveFeedback.failures.set(context.operationKey, { ...context })
       }
-      refreshSaveFeedback(context)
+      if (!deferFeedback) refreshSaveFeedback(context)
     }
     return success
   }).finally(() => {
@@ -3247,7 +3247,7 @@ const enqueueDraftCellOperation = (context, operation) => {
     if (state.pending === 0 && draftCellOperations.get(context.operationKey) === state) {
       draftCellOperations.delete(context.operationKey)
     }
-    refreshSaveFeedback(latestOutcome)
+    if (!deferFeedback) refreshSaveFeedback(latestOutcome)
   })
 }
 
@@ -3336,7 +3336,7 @@ const removeDraftChange = (row, modelId, field, key, frozenContext = null) => {
 }
 
 // 单元格变更
-const handleCellChange = (row, modelId, field, newValue, oldValue, frozenContext = null) => {
+const handleCellChange = (row, modelId, field, newValue, oldValue, frozenContext = null, rowWriter = null) => {
   const key = `${row.id}_${modelId}_${field}`
   const context = frozenContext || captureDraftCellContext(row, modelId, field, key)
   if (!context.seriesId || context.batchId === undefined) {
@@ -3354,7 +3354,7 @@ const handleCellChange = (row, modelId, field, newValue, oldValue, frozenContext
       const isValueEmpty = (v) => !v || v === '-' || v === 'N/A' || v === '未定义' || v === ''
       const changeType = isValueEmpty(oldValue) ? 'create' : 'update'
 
-      const res = await createDraft({
+      const res = await (rowWriter || createDraft)({
         series_id: context.seriesId,
         batch_id: context.batchId,
         change_type: changeType,
@@ -3392,11 +3392,12 @@ const handleCellChange = (row, modelId, field, newValue, oldValue, frozenContext
       return true
     } catch (error) {
       restoreWorkingCell(context, isLatest)
+      if (rowWriter) return false
       console.error('保存草稿失败:', error)
       if (isLatest() && isFeedbackCellScopeCurrent(context)) ElMessage.error('保存失败: ' + (error.response?.data?.detail || '请重试'))
       return false
     }
-  })
+  }, Boolean(rowWriter))
 }
 
 // 多文件上传处理（自定义 http-request）
@@ -3904,6 +3905,40 @@ const saveShortcutTargets = async targets => {
   }
   return { result, retryTargets }
 }
+const saveAppliedRow = async targets => {
+  const changed = targets.filter(({ row, modelId, field, newValue }) =>
+    isValueChanged(row.model_values[modelId][field], newValue))
+  // 单机型保留逐字段确认逻辑，多机型按冻结的批次分组。
+  if (new Set(changed.map(target => target.modelId)).size < 2) return saveShortcutTargets(targets)
+
+  const result = { success: 0, failed: 0, unchanged: targets.length - changed.length, stale: 0 }
+  const retryTargets = []
+  const batches = new Map()
+  for (const target of changed) {
+    const { batchId } = target.context
+    if (!batches.has(batchId)) batches.set(batchId, [])
+    batches.get(batchId).push(target)
+  }
+  const current = () => targets.every(target => isShortcutSaveScopeCurrent(target.context))
+  for (const batch of batches.values()) {
+    for (let offset = 0; offset < batch.length; offset += 512) {
+      if (!current()) return { result: { ...result, stale: 1 }, retryTargets }
+      const cells = batch.slice(offset, offset + 512)
+      const write = createRowDraftWriter(createDraftRow)
+      const operations = cells.map(({ row, modelId, field, newValue, context }) =>
+        handleCellChange(row, modelId, field, newValue, row.model_values[modelId][field], context, write))
+      refreshSaveFeedback()
+      const outcomes = await Promise.allSettled(operations)
+      refreshSaveFeedback()
+      outcomes.forEach((outcome, index) => {
+        if (outcome.status === 'fulfilled' && outcome.value) result.success++
+        else { result.failed++; retryTargets.push(cells[index]) }
+      })
+    }
+  }
+  if (!current()) result.stale = 1
+  return { result, retryTargets }
+}
 const handleApplyToAllModels = scope => {
   const target = takeContextMenuTarget()
   if (!target || applyToAllDialog.saving) return
@@ -3928,7 +3963,7 @@ const confirmApplyToAll = async () => {
   if (!targets.length) { ElMessage.info('没有可应用的目标配置'); return }
   applyToAllDialog.saving = true
   try {
-    const { result, retryTargets } = await saveShortcutTargets(targets)
+    const { result, retryTargets } = await saveAppliedRow(targets)
     if (request !== applyToAllDialog.request) return
     applyToAllDialog.result = result
     applyToAllDialog.retryTargets = retryTargets

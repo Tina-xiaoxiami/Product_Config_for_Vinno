@@ -49,6 +49,7 @@ export const createDraftBatch = (seriesId, filename) => api.post('/drafts/batch'
 export const getDraftStats = (batchId) => api.get(`/drafts/batch/${batchId}/stats`)
 export const getDraftList = (batchId) => api.get(`/drafts/batch/${batchId}/drafts`)
 export const createDraft = (data) => api.post('/drafts/draft', data)
+export const createDraftRow = changes => api.post('/drafts/draft/row', changes)
 export const previewDraftSubmission = (batchId, data) => api.post(`/drafts/batch/${batchId}/submit-preview`, data)
 export const submitDraftBatch = (batchId, data) => api.post(`/drafts/batch/${batchId}/submit`, data)
 export const discardDraftBatch = (batchId) => api.delete(`/drafts/batch/${batchId}`)
