@@ -1182,7 +1182,7 @@ const modelGroups = computed(() => {
     if (!seriesMap.has(key)) {
       seriesMap.set(key, { seriesId: key, seriesName: m.seriesName, models: [] })
     }
-    seriesMap.get(key).models.push(m)
+    seriesMap.get(key).models.push({ ...m, name: m.displayName || m.name })
   }
   return Array.from(seriesMap.values())
 })
@@ -2037,7 +2037,7 @@ const someDraftSelected = computed(() => {
 const draftModels = computed(() => {
   return Array.from(draftModelIdSet.value).map(id => ({
     id,
-    name: allModelsMap.value.get(id)?.name || `型号 ${id}`
+    name: allModelsMap.value.get(id)?.displayName || allModelsMap.value.get(id)?.name || `型号 ${id}`
   }))
 })
 
@@ -2674,7 +2674,7 @@ const loadModels = async ({ modelGroup } = {}) => {
     results.forEach((res, idx) => {
       const seriesId = seriesIds[idx]
       const seriesName = seriesList.value.find(s => s.id === seriesId)?.name || ''
-      for (const m of (res.items || [])) models.set(m.id, { id: m.id, name: m.name, seriesId, seriesName, source_uuid: m.source_uuid, aliases: m.aliases || [], sub_series: m.sub_series || [] })
+      for (const m of (res.items || [])) models.set(m.id, { id: m.id, name: m.name, displayName: m.display_name || m.name, seriesId, seriesName, source_uuid: m.source_uuid, aliases: m.aliases || [], sub_series: m.sub_series || [] })
     })
     const selection = modelGroup ? resolveGroupModels(modelGroup, models) : null
     if (selection && !selection.ids.length) { ElMessage.warning('该分组的机型已不存在或名称不唯一，请更新分组'); return false }
@@ -3077,7 +3077,7 @@ const initDraft = async () => {
 // 获取型号名称（跨系列格式：seriesName / modelName，用于下拉显示等）
 const getModelName = (modelId) => {
   const m = allModelsMap.value.get(modelId)
-  return m ? `${m.seriesName} / ${m.name}` : ''
+  return m ? `${m.seriesName} / ${m.displayName || m.name}` : ''
 }
 
 // 获取型号简称（仅 modelName，自动省略与系列名重复的前缀）

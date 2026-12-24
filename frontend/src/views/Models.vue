@@ -44,6 +44,7 @@
               </div>
               <span v-else class="unmapped-registration">未映射注册证</span>
             </template>
+            <span v-else-if="column.key === 'name'" :title="row.source_uuid || row.name">{{ row.display_name || row.name }}</span>
             <template v-else-if="column.key === 'status'"><el-tag :type="getStatusType(row.status)">{{ row.status || '生产中' }}</el-tag><el-tag v-if="row.is_enabled === false" type="info">已停用</el-tag></template>
             <span v-else-if="column.key === 'created_at'">{{ formatTime(row.created_at) }}</span>
             <span v-else>{{ row[column.key] }}</span>
@@ -217,7 +218,7 @@ const currentGroup = computed(() => groupNodes.value.flatMap(node => [node, ...(
 const filteredModels = computed(() => {
   const ids = new Set(currentGroup.value?.ids || [])
   const query = search.value.trim().toLocaleLowerCase()
-  return catalog.value.filter(model => ids.has(String(model.id)) && (!query || [model.name, model.description, ...(model.sub_series || [])].some(value => String(value || '').toLocaleLowerCase().includes(query))))
+  return catalog.value.filter(model => ids.has(String(model.id)) && (!query || [model.name, model.source_uuid, model.description, ...(model.sub_series || [])].some(value => String(value || '').toLocaleLowerCase().includes(query))))
 })
 const tableData = computed(() => filteredModels.value.slice((currentPage.value - 1) * pageSize.value, currentPage.value * pageSize.value))
 const subseriesEditorRef = ref(null)
@@ -443,7 +444,7 @@ const handleToggleEnabled = async (row) => {
   const action = enabled ? '启用' : '停用'
   try {
     await ElMessageBox.confirm(
-      `确认${action}型号 "${row.name}"（${seriesList.value.find(series => series.id === row.series_id)?.name || row.series_id}）？${enabled ? '启用后将在配置管理中显示。' : '停用后默认不显示，保留全部配置和历史版本，历史查看与回滚不受影响。'}`,
+      `确认${action}型号 "${row.display_name || row.name}"（${seriesList.value.find(series => series.id === row.series_id)?.name || row.series_id}）？${enabled ? '启用后将在配置管理中显示。' : '停用后默认不显示，保留全部配置和历史版本，历史查看与回滚不受影响。'}`,
       `确认${action}`,
       {
         confirmButtonText: '确定',

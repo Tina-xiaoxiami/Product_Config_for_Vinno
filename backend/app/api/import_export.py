@@ -62,6 +62,8 @@ from app.services.config_workbook import (
 from app.services.model_identity import (
     active_model_filter,
     model_identity_metadata,
+    catalog_display_names,
+    model_display_names,
     normalize_snapshot,
     parse_model_header,
     resolve_import_model,
@@ -93,22 +95,25 @@ def parse_merged_cells(ws):
     return merged_cell_starts(ws)
 
 
-def _validate_model_source_headers(structure) -> None:
-    """Report all same-name headers with different source IDs before any writes."""
+def _validate_model_source_headers(structure) -> set[tuple[str, str]]:
+    """Namesakes must all supply distinct UUIDs, regardless of column order."""
+    source_only = set()
     for series, columns in structure:
-        headers = {}
+        seen_sources = {}
+        names = {}
         for column in columns:
             name, source = parse_model_header(column.raw_header)
+            cell = f"{get_column_letter(column.start)}2"
+            if source and source in seen_sources:
+                raise ValueError(f"{series.name} 表头 {seen_sources[source]}、{cell} 的源编号重复")
             if source:
-                headers.setdefault(name, {})[source] = f"{get_column_letter(column.start)}2"
-        conflicts = [
-            "、".join(cells.values()) for cells in headers.values() if len(cells) > 1
-        ]
-        if conflicts:
-            raise ValueError(
-                f"{series.name} 有 {len(conflicts)} 组同名机型的源编号不同，请核对第 2 行表头："
-                + "；".join(conflicts)
-            )
+                seen_sources[source] = cell
+            if name in names:
+                if not source or not names[name]:
+                    raise ValueError(f"{series.name} 同名机型 {name} 必须分别提供源编号")
+                source_only.add((series.name, name))
+            names[name] = source
+    return source_only
 
 
 async def _load_import_items(
@@ -296,7 +301,7 @@ async def _execute_import(
             fallback_name=series_name or Path(file.filename).stem,
             merged_info=merged_info,
         )
-        _validate_model_source_headers(structure)
+        source_only = _validate_model_source_headers(structure)
         parsed_rows = parse_config_rows(ws)
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
@@ -362,6 +367,9 @@ async def _execute_import(
                             model_columns.start,
                             model_columns.end,
                             len(models),
+                            source_only=(
+                                current_series_name, parse_model_header(model_columns.raw_header)[0]
+                            ) in source_only,
                         )
                 except ValueError as error:
                     raise HTTPException(status_code=400, detail=str(error)) from error
@@ -386,20 +394,17 @@ async def _execute_import(
             last_version = last_version_result.scalar_one_or_none()
             # 用IPN索引快照数据（回滚会重建ConfigItem导致ID变化，IPN是稳定标识）
             snapshot_raw_data = None
-            # 预计算快照值字典：{(ipn_str, 型号名称, 字段名): value}，O(1) 查询
+            # 预计算快照值字典：{(ipn_str, 机型ID, 字段名): value}，O(1) 查询
             snapshot_values = {}
             snapshot_no_ipn_values = {}
-            # 快照中的 (IPN, 型号名称) 对集合，用于判定新增/删除/修改
+            # 快照中的 (IPN, 机型ID) 对集合，用于判定新增/删除/修改
             snapshot_pairs = set()
             snapshot_no_ipn_pairs = set()
-            snapshot_model_name_map = {}
+            snapshot_model_ids = set()
             if last_version and last_version.snapshot_data:
                 snapshot_raw_data = await normalize_snapshot(db, series.id, json.loads(last_version.snapshot_data))
-                # 构建快照中型号ID→名称映射（回滚后model_id也会变，需用名称匹配）
-                for m in snapshot_raw_data.get("models", []):
-                    mid = m.get("id")
-                    if mid:
-                        snapshot_model_name_map[mid] = m.get("name")
+                # normalize_snapshot 已按源编号或历史身份归一到当前机型 ID。
+                snapshot_model_ids = {int(m["id"]) for m in snapshot_raw_data.get("models", [])}
 
                 for item_entry in snapshot_raw_data.get("items", []):
                     # 与 Excel 解析保持一致，跳过 Main Unit 类别的项
@@ -410,13 +415,13 @@ async def _execute_import(
                         continue
                     ipn_str = str(ipn).strip()
                     for snap_model_id_str, model_vals in item_entry.get("values", {}).items():
-                        snap_model_name = snapshot_model_name_map.get(int(snap_model_id_str))
-                        if not snap_model_name:
+                        snap_model_id = int(snap_model_id_str)
+                        if snap_model_id not in snapshot_model_ids:
                             continue
-                        snapshot_pairs.add((ipn_str, snap_model_name))
+                        snapshot_pairs.add((ipn_str, snap_model_id))
                         for field in ("final_config", "current_config", "selection_config", "rd_status"):
                             val = model_vals.get(field) if model_vals else None
-                            snapshot_values[(ipn_str, snap_model_name, field)] = val
+                            snapshot_values[(ipn_str, snap_model_id, field)] = val
 
             # 计算快照中所有字段均为 N/A 值的配对 —— 这些应视为"新增"而非"修改"
             NA_VALUES = _IMPORT_EMPTY_VALUES
@@ -433,13 +438,13 @@ async def _execute_import(
 
             snapshot_all_na_pairs = set()
             snapshot_no_ipn_all_na_pairs = set()
-            for ipn_str, snap_model_name in snapshot_pairs:
+            for ipn_str, snap_model_id in snapshot_pairs:
                 all_na = all(
-                    snapshot_values.get((ipn_str, snap_model_name, f)) in NA_VALUES
+                    snapshot_values.get((ipn_str, snap_model_id, f)) in NA_VALUES
                     for f in ("final_config", "current_config", "selection_config", "rd_status")
                 )
                 if all_na:
-                    snapshot_all_na_pairs.add((ipn_str, snap_model_name))
+                    snapshot_all_na_pairs.add((ipn_str, snap_model_id))
 
             # Resolve every current no-IPN item through the canonical snapshot rules.
             # This supplies safe identities for full-sync reuse and omission detection.
@@ -479,18 +484,18 @@ async def _execute_import(
                     for snapshot_model_id, model_values in (
                         snapshot_item.get("values") or {}
                     ).items():
-                        model_name = snapshot_model_name_map.get(int(snapshot_model_id))
-                        if not model_name:
+                        model_id = int(snapshot_model_id)
+                        if model_id not in snapshot_model_ids:
                             continue
-                        pair = (current_item.id, model_name)
+                        pair = (current_item.id, model_id)
                         snapshot_no_ipn_pairs.add(pair)
                         for field in CONFIG_FIELDS:
                             snapshot_no_ipn_values[
-                                (current_item.id, model_name, field)
+                                (current_item.id, model_id, field)
                             ] = model_values.get(field) if model_values else None
                         if all(
                             snapshot_no_ipn_values.get(
-                                (current_item.id, model_name, field)
+                                (current_item.id, model_id, field)
                             ) in NA_VALUES
                             for field in CONFIG_FIELDS
                         ):
@@ -623,17 +628,17 @@ async def _execute_import(
                     for snapshot_model_id, model_values in (
                         snapshot_item.get("values") or {}
                     ).items():
-                        model_name = snapshot_model_name_map.get(int(snapshot_model_id))
-                        if not model_name:
+                        model_id = int(snapshot_model_id)
+                        if model_id not in snapshot_model_ids:
                             continue
-                        pair = (item.id, model_name)
+                        pair = (item.id, model_id)
                         snapshot_no_ipn_pairs.add(pair)
                         for field in CONFIG_FIELDS:
-                            snapshot_no_ipn_values[(item.id, model_name, field)] = (
+                            snapshot_no_ipn_values[(item.id, model_id, field)] = (
                                 model_values.get(field) if model_values else None
                             )
                         if all(
-                            snapshot_no_ipn_values.get((item.id, model_name, field))
+                            snapshot_no_ipn_values.get((item.id, model_id, field))
                             in NA_VALUES
                             for field in CONFIG_FIELDS
                         ):
@@ -657,7 +662,7 @@ async def _execute_import(
 
             # 批量创建配置值 - 使用字典避免重复
             values_to_create = {}  # key: (item_id, model_id), value: ConfigValue
-            excel_pairs = set()  # 跟踪Excel中所有 (IPN, 型号名) 对
+            excel_pairs = set()  # 跟踪Excel中所有 (IPN, 机型ID) 对
             excel_no_ipn_pairs = set()
             touched_field_keys = set()
             touched_pair_ids = set()
@@ -689,10 +694,10 @@ async def _execute_import(
                         for field_name in imported_values
                     )
 
-                    # 追踪Excel中的 (IPN, 型号名) 对
+                    # 追踪Excel中的 (IPN, 机型ID) 对
                     # 部分字段工作簿不能据此推断整项删除；已有配对始终视为仍存在。
-                    pair_key = (item_ipn, model.name) if item_ipn else None
-                    no_ipn_pair_key = (item.id, model.name) if not item_ipn else None
+                    pair_key = (item_ipn, model.id) if item_ipn else None
+                    no_ipn_pair_key = (item.id, model.id) if not item_ipn else None
                     excel_values = [
                         str(value).strip() if value is not None else None
                         for value in imported_values.values()
@@ -739,10 +744,10 @@ async def _execute_import(
                                 continue
                             # 快照对比仅用于决定是否产生草稿
                             snap_val = (
-                                snapshot_values.get((item_ipn, model.name, field_name))
+                                snapshot_values.get((item_ipn, model.id, field_name))
                                 if item_ipn
                                 else snapshot_no_ipn_values.get(
-                                    (item.id, model.name, field_name)
+                                    (item.id, model.id, field_name)
                                 )
                             )
                             snap_val_str = normalize_import_value(snap_val)
@@ -782,10 +787,10 @@ async def _execute_import(
                                 continue
                             # 从预计算快照值字典O(1)取值
                             snap_val = (
-                                snapshot_values.get((item_ipn, model.name, field_name))
+                                snapshot_values.get((item_ipn, model.id, field_name))
                                 if item_ipn
                                 else snapshot_no_ipn_values.get(
-                                    (item.id, model.name, field_name)
+                                    (item.id, model.id, field_name)
                                 )
                             )
                             old_val_str = normalize_import_value(snap_val)
@@ -833,21 +838,8 @@ async def _execute_import(
                 if item and item.id:
                     all_items_by_id[item.id] = item
 
-            # 保存 Excel 中原有的型号列表（用于删除检测，不包含 DB 补充的）
-            excel_models = list(models)
-
-            # 补充该系列所有型号到 models 列表和 excel_pairs
-            # 确保后续变更检测覆盖该系列所有型号，而不是仅限于当前文件列范围
-            series_models_from_db = await db.execute(
-                select(ProductModel).where(active_model_filter()).where(ProductModel.series_id == series.id)
-            )
-            series_model_names = {m.name for m in models}
-            for m in series_models_from_db.scalars().all():
-                if m.name not in series_model_names:
-                    models.append(m)
-            # 注意：不补充已有ConfigValue配对到excel_pairs
-            # excel_pairs 必须仅包含 Excel 中实际有意义的配对（含于第436-448行的NA过滤）
-            # 否则全N/A的配对被误加入 excel_pairs 会变成"新增"
+            # 仅处理本次工作簿内的机型，避免同名的其他机型产生草稿。
+            models_by_id = {model.id: model for model in models}
 
             # 创建草稿批次和草稿记录（用于前端展示变更）
             real_create_pairs = (excel_pairs - snapshot_pairs) | (excel_pairs & snapshot_all_na_pairs)
@@ -855,9 +847,9 @@ async def _execute_import(
                 (excel_no_ipn_pairs - snapshot_no_ipn_pairs)
                 | (excel_no_ipn_pairs & snapshot_no_ipn_all_na_pairs)
             )
-            deletable_model_names = {
-                model.name
-                for model in excel_models
+            deletable_model_ids = {
+                model.id
+                for model in models
                 if model_allows_pair_delete.get(model.id, False)
             }
             real_delete_pairs = set()
@@ -866,7 +858,7 @@ async def _execute_import(
                 real_delete_pairs = {
                     pair
                     for pair in (snapshot_pairs - excel_pairs) - snapshot_all_na_pairs
-                    if pair[1] in deletable_model_names
+                    if pair[1] in deletable_model_ids
                 }
                 real_no_ipn_delete_pairs = {
                     pair
@@ -874,7 +866,7 @@ async def _execute_import(
                         (snapshot_no_ipn_pairs - excel_no_ipn_pairs)
                         - snapshot_no_ipn_all_na_pairs
                     )
-                    if pair[1] in deletable_model_names
+                    if pair[1] in deletable_model_ids
                 }
             need_draft = (
                 bool(draft_changes)
@@ -936,18 +928,13 @@ async def _execute_import(
                 # === 先筛选draft_changes：将"Excel全N/A但快照有有效值"的配对转为删除 ===
                 # 必须在创建DB草稿之前完成，避免update草稿和delete草稿同时存在
                 update_to_delete = set()  # (item_id, model_id) 转为删除的项
-                converted_to_delete_pairs = set()  # (ipn, model_name)，避免 deleted_pairs 重复
+                converted_to_delete_pairs = set()  # (ipn, model_id)，避免 deleted_pairs 重复
 
-                # 构建 item_id→ipn, model_id→name 映射
+                # 按配置项 ID 查找 IPN。
                 item_id_to_ipn = {}
                 for item in all_items_by_id.values():
                     if item and item.ipn:
                         item_id_to_ipn[item.id] = str(item.ipn).strip()
-                model_id_to_name = {}
-                for m in models:
-                    if m.id:
-                        model_id_to_name[m.id] = m.name
-
                 # 按(item_id, model_id)分组
                 groups = {}
                 for entry in draft_changes:
@@ -960,8 +947,7 @@ async def _execute_import(
                 for key, entries in groups.items():
                     item_id, model_id = key
                     ipn = item_id_to_ipn.get(item_id)
-                    model_name = model_id_to_name.get(model_id)
-                    pair_key = (ipn, model_name) if ipn and model_name else None
+                    pair_key = (ipn, model_id) if ipn and model_id else None
 
                     # 该配对应转为删除的判断：
                     # 快照中有有效值 且 Excel全为N/A（不在excel_pairs） 且 快照不全为N/A
@@ -992,30 +978,29 @@ async def _execute_import(
                     ): entry
                     for entry in draft_changes
                 }
-                models_by_name = {m.name: m for m in models}
                 pairs_to_create = (excel_pairs - snapshot_pairs) | (
                     excel_pairs & snapshot_all_na_pairs
                 )
                 desired_pair_types = {
-                    (pair_item.id, models_by_name[pair_model_name].id): "create"
-                    for pair_ipn, pair_model_name in pairs_to_create
+                    (pair_item.id, pair_model_id): "create"
+                    for pair_ipn, pair_model_id in pairs_to_create
                     if (pair_item := existing_items_map.get(pair_ipn)) is not None
                     and pair_item.id
-                    and pair_model_name in models_by_name
+                    and pair_model_id in models_by_id
                 }
                 desired_pair_types.update({
-                    (item_id, models_by_name[model_name].id): "create"
-                    for item_id, model_name in real_no_ipn_create_pairs
-                    if model_name in models_by_name
+                    (item_id, model_id): "create"
+                    for item_id, model_id in real_no_ipn_create_pairs
+                    if model_id in models_by_id
                 })
                 desired_pair_types.update({
                     (item_id, model_id): "delete"
                     for item_id, model_id in update_to_delete
                 })
                 desired_pair_types.update({
-                    (item_id, models_by_name[model_name].id): "delete"
-                    for item_id, model_name in real_no_ipn_delete_pairs
-                    if model_name in models_by_name
+                    (item_id, model_id): "delete"
+                    for item_id, model_id in real_no_ipn_delete_pairs
+                    if model_id in models_by_id
                 })
 
                 removed_existing_draft = False
@@ -1097,15 +1082,15 @@ async def _execute_import(
                     )
                     db.add(delete_draft)
 
-                # 按机型创建"新增"草稿：每个 (IPN, 型号名) 对在 Excel 中有但快照中没有的
+                # 按机型创建"新增"草稿：每个 (IPN, 机型ID) 对在 Excel 中有但快照中没有的
                 # 或被快照标记为"全 N/A"（视为无数据）的配对
-                for (pair_ipn, pair_model_name) in pairs_to_create:
+                for (pair_ipn, pair_model_id) in pairs_to_create:
                     # 查找 ConfigItem
                     pair_item = existing_items_map.get(pair_ipn)
                     if not pair_item or not pair_item.id:
                         continue
                     # 查找 ProductModel
-                    pair_model = models_by_name.get(pair_model_name)
+                    pair_model = models_by_id.get(pair_model_id)
                     if not pair_model or not pair_model.id:
                         continue
                     draft_key = make_draft_business_key(
@@ -1128,9 +1113,9 @@ async def _execute_import(
                     )
                     db.add(create_draft)
 
-                for pair_item_id, pair_model_name in real_no_ipn_create_pairs:
+                for pair_item_id, pair_model_id in real_no_ipn_create_pairs:
                     pair_item = all_items_by_id.get(pair_item_id)
-                    pair_model = models_by_name.get(pair_model_name)
+                    pair_model = models_by_id.get(pair_model_id)
                     if not pair_item or not pair_model:
                         continue
                     draft_key = make_draft_business_key(
@@ -1165,14 +1150,13 @@ async def _execute_import(
                     )
                 # 过滤：只保留 Excel 中实际存在的型号（DB 补充的型号不产生删除草稿）
                 deleted_pairs = {
-                    (ipn, model_name)
-                    for ipn, model_name in deleted_pairs
-                    if model_name in deletable_model_names
+                    (ipn, model_id)
+                    for ipn, model_id in deleted_pairs
+                    if model_id in deletable_model_ids
                 }
                 if deleted_pairs:
                     # 批量查询所有可能需要的 ConfigItem 和 ProductModel
                     del_ipns = {p[0] for p in deleted_pairs}
-                    del_model_names = {p[1] for p in deleted_pairs}
                     # 批量查 ConfigItem
                     del_items_by_ipn = {}
                     if del_ipns:
@@ -1195,22 +1179,9 @@ async def _execute_import(
                                         detail=f"缺失行 IPN {ipn} 对应多条配置项，无法安全生成删除草稿",
                                     )
                                 del_items_by_ipn[ipn] = item
-                    # 批量查 ProductModel
-                    del_models_by_name = {m.name: m for m in models}
-                    missing_model_names = del_model_names - set(del_models_by_name.keys())
-                    if missing_model_names:
-                        del_models_result = await db.execute(
-                            select(ProductModel).where(
-                                ProductModel.series_id == series.id,
-                                ProductModel.name.in_(missing_model_names)
-                            )
-                        )
-                        for m in del_models_result.scalars().all():
-                            del_models_by_name[m.name] = m
-
-                    for (del_ipn, del_model_name) in deleted_pairs:
+                    for (del_ipn, del_model_id) in deleted_pairs:
                         del_item = del_items_by_ipn.get(del_ipn)
-                        del_model = del_models_by_name.get(del_model_name)
+                        del_model = models_by_id.get(del_model_id)
                         if not del_item or not del_item.id or not del_model or not del_model.id:
                             continue
 
@@ -1230,7 +1201,7 @@ async def _execute_import(
                         else:
                             # ConfigValue 可能已被 clear_existing 删除，从快照判断
                             has_meaningful = any(
-                                snapshot_values.get((del_ipn, del_model_name, f))
+                                snapshot_values.get((del_ipn, del_model_id, f))
                                 not in (None, '', 'N/A', '-')
                                 for f in ('final_config', 'current_config', 'selection_config', 'rd_status')
                             )
@@ -1262,9 +1233,9 @@ async def _execute_import(
                         )
                         db.add(delete_draft)
 
-                for del_item_id, del_model_name in real_no_ipn_delete_pairs:
+                for del_item_id, del_model_id in real_no_ipn_delete_pairs:
                     del_item = resolved_no_ipn_items.get(del_item_id)
-                    del_model = models_by_name.get(del_model_name)
+                    del_model = models_by_id.get(del_model_id)
                     if not del_item or not del_model:
                         continue
                     delete_key = make_draft_business_key(
@@ -1859,7 +1830,7 @@ async def _preview_workbook_summary(
             fallback_name=Path(file.filename).stem,
             merged_info=merged_info,
         )
-        _validate_model_source_headers(structure)
+        source_only = _validate_model_source_headers(structure)
         parsed_rows = parse_config_rows(ws)
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
@@ -1895,6 +1866,7 @@ async def _preview_workbook_summary(
                         db,
                         series.id,
                         parsed_model.raw_header,
+                        source_only=(series_info.name, model_name) in source_only,
                     )
             except ValueError as error:
                 raise HTTPException(status_code=400, detail=str(error)) from error
@@ -1911,14 +1883,15 @@ async def _preview_workbook_summary(
                     detail=f"机型 {model_name} 在同一系列的文件中出现多次",
                 )
             seen_identity_keys.add(identity_key)
-            models.append(model_name)
+            models.append((parsed_model.start, series_info.name, model_name, source_uuid))
 
+        labels = model_display_names(models)
         items = parsed_rows
         categories = parse_config_categories(ws)
 
         preview_result['series'].append({
             'name': series_info.name,
-            'models': models,
+            'models': [labels[start] for start, *_ in models],
             'item_count': len(items)
         })
 
@@ -1953,6 +1926,7 @@ async def _working_import_state(db: AsyncSession) -> dict:
         .join(ProductSeries, ProductModel.series_id == ProductSeries.id)
         .where(active_model_filter(include_disabled=True))
     )
+    labels = await catalog_display_names(db)
     pairs = {}
     for value, item, model, series in rows:
         if item.category == "Main Unit":
@@ -1960,7 +1934,7 @@ async def _working_import_state(db: AsyncSession) -> dict:
         pairs[(item.id, model.id)] = {
             "series_name": series.name,
             "model_id": model.id,
-            "model_name": model.name,
+            "model_name": labels[model.id],
             "rd_name": item.rd_name,
             "ipn": item.ipn,
             "values": {field: _impact_value(getattr(value, field)) for field in CONFIG_FIELDS},

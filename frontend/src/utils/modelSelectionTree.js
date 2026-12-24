@@ -6,7 +6,7 @@ function catalogSeriesMarket(series) {
 
 function completeSubseriesGroups(scopedGroups, definition) {
   if (!definition?.catalog?.length || !definition.groups) return scopedGroups
-  const visibleIds = new Set(scopedGroups.flatMap(group => group.models.map(model => model.id)))
+  const visibleNames = new Map(scopedGroups.flatMap(group => group.models.map(model => [model.id, model.name])))
   const models = new Map(definition.catalog.map(model => [model.id, model]))
   return definition.groups.flatMap(subseries => {
     const groups = new Map()
@@ -21,7 +21,7 @@ function completeSubseriesGroups(scopedGroups, definition) {
           models: []
         })
       }
-      groups.get(key).models.push({ id, name: model.name, unavailable: !visibleIds.has(id) })
+      groups.get(key).models.push({ id, name: visibleNames.get(id) ?? model.name, unavailable: !visibleNames.has(id) })
     }
     return [...groups.values()].map(group => ({
       ...group, unavailable: group.models.every(model => model.unavailable)

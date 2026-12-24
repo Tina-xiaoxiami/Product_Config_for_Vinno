@@ -3,7 +3,7 @@
 import json
 
 from app.services.config_history import build_snapshot_semantic_value_index
-from app.services.model_identity import normalize_snapshot
+from app.services.model_identity import model_display_names, normalize_snapshot
 
 NAME_FIELDS = ("rd_name", "zh_desc", "en_desc", "v_code", "ipn")
 FIELD_LABELS = {
@@ -20,6 +20,20 @@ async def normalize_comparison_snapshot(db, series_id, snapshot):
     return await normalize_snapshot(db, series_id, snapshot)
 
 
+def comparison_model_names(snapshot1, snapshot2):
+    """Label before filtering, so a single exported column stays identifiable."""
+    entries = {
+        int(model["id"]): model
+        for snapshot in (snapshot1, snapshot2)
+        for model in snapshot.get("models", [])
+    }
+    labels = model_display_names(
+        (mid, None, entry.get("_comparison_name", entry.get("name")) or "", entry.get("source_uuid"))
+        for mid, entry in entries.items()
+    )
+    return {mid: labels[mid] for mid in entries}
+
+
 def build_comparison_matrix(snapshot1, snapshot2, index1, index2, model_ids=None):
     """Reuse semantic indexes so display and legacy differences agree on identity/empties."""
     requested = set(model_ids) if model_ids else None
@@ -29,12 +43,9 @@ def build_comparison_matrix(snapshot1, snapshot2, index1, index2, model_ids=None
         # full comparison view even when its selected-model values disappear.
         index1 = build_snapshot_semantic_value_index(snapshot1)
         index2 = build_snapshot_semantic_value_index(snapshot2)
-    models = {}
-    for snapshot in (snapshot1, snapshot2):
-        for entry in snapshot.get("models", []):
-            model_id = int(entry["id"])
-            if requested is None or model_id in requested:
-                models[model_id] = {"id": model_id, "name": entry.get("_comparison_name", entry.get("name")) or ""}
+    labels = comparison_model_names(snapshot1, snapshot2)
+    models = {mid: {"id": mid, "name": label} for mid, label in labels.items()
+              if requested is None or mid in requested}
     # Legacy snapshots may contain values without a model descriptor. Keep the
     # historical ID visible rather than silently dropping those configurations.
     for index in (index1, index2):

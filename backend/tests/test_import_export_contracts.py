@@ -289,28 +289,71 @@ async def test_preview_keeps_noncontiguous_series_ranges_separate(db):
 
 
 @pytest.mark.asyncio
-async def test_import_reports_all_same_name_source_conflicts_before_writes(db):
-    workbook = _workbook([
-        ("China", f"M//{SOURCE_UUID}"), ("China", f"M//{OTHER_UUID}"),
-        ("China", f"N//{SOURCE_UUID}"), ("China", f"N//{OTHER_UUID}"),
-    ])
+@pytest.mark.parametrize("headers,message", [
+    ((f"M//{SOURCE_UUID}", f"N//{SOURCE_UUID.upper()}"), "F2、J2.*源编号重复"),
+    ((f"M//{SOURCE_UUID}", "M"), "必须分别提供源编号"),
+    (("M", f"M//{SOURCE_UUID}"), "必须分别提供源编号"),
+])
+async def test_reject_ambiguous_headers_before_writes(db, headers, message):
+    workbook = _workbook([("China", header) for header in headers])
     for operation in (preview_import, import_excel):
-        with pytest.raises(HTTPException, match="2 组同名机型.*F2、J2；N2、R2"):
+        with pytest.raises(HTTPException, match=message):
             await operation(_upload(workbook), db=db)
     assert await db.scalar(select(func.count()).select_from(ProductSeries)) == 0
 
 
 @pytest.mark.asyncio
-async def test_preview_rejects_uuid_identity_conflict_without_writing(db):
-    await _seed_config(db)
-    workbook = _workbook([("China", f"M//{OTHER_UUID}")])
-
-    with pytest.raises(HTTPException, match="源编号不同") as error:
-        await preview_import(_upload(workbook), db)
-
-    assert error.value.status_code == 400
+async def test_same_name_sources_keep_values_drafts_and_export_after_reordering(db):
+    await _seed_config(db, with_snapshot=True)
+    existing = f"M//{SOURCE_UUID}"
+    other = f"M//{OTHER_UUID}"
+    baseline = ["FINAL", "CURRENT", "SELECT", "DONE"]
+    new = ["X", "O", "X", "DONE"]
+    workbook = _workbook([("China", other), ("China", existing)], values=new + baseline)
+    result = await preview_import(_upload(workbook), db)
+    assert result["summary"]["total_models"] == 2
     assert await db.scalar(select(func.count()).select_from(ProductModel)) == 1
-    assert await db.scalar(select(func.count()).select_from(ProductModelIdentity)) == 1
+    await import_excel(_upload(workbook), db=db)
+    second = await db.scalar(select(ProductModelIdentity.model_id).where(
+        ProductModelIdentity.source_uuid == OTHER_UUID
+    ))
+    assert second and second != 1
+    assert (await db.execute(select(ConfigDraft.model_id, ConfigDraft.change_type))).all() == [(second, "create")]
+    reordered = _workbook([("China", existing), ("China", other)], values=baseline + new)
+    again = await preview_import(_upload(reordered), db)
+    assert again["impact"]["changed_cells"] == 0
+    await import_excel(_upload(reordered), db=db)
+    values = await db.execute(select(ConfigValue.model_id, ConfigValue.current_config))
+    assert dict(values.all()) == {1: "CURRENT", second: "O"}
+
+    response = await export_excel(ExportRequest(
+        series_id=1, model_ids=f"1,{second}", visible_fields="current_config",
+    ), db)
+    exported = openpyxl.load_workbook(io.BytesIO(await _response_bytes(response)))
+    assert [exported.active[cell].value for cell in ("F2", "G2")] == [existing, other]
+    assert (await preview_import(_upload(exported), db))["impact"]["changed_cells"] == 0
+
+    with pytest.raises(HTTPException, match="请在表头提供源编号"):
+        await preview_import(_upload(_workbook([("China", "M")])), db)
+    only_other = _workbook([("China", other)], values=new)
+    await import_excel(_upload(only_other), db=db)
+    assert await db.scalar(select(ConfigDraft.id).where(ConfigDraft.model_id == 1)) is None
+
+
+@pytest.mark.asyncio
+async def test_namesakes_leave_unbound_legacy_model_untouched(db):
+    legacy = ProductModel(id=1, series_id=1, name="M", is_enabled=False)
+    db.add_all([ProductSeries(id=1, name="China"), legacy])
+    await db.commit()
+    workbook = _workbook([("China", f"M//{s}") for s in (SOURCE_UUID, OTHER_UUID)],
+                         values=["X"] * 4 + ["O"] * 4)
+    result = await preview_import(_upload(workbook), db)
+    assert len({m["model_name"] for m in result["impact"]["models"]}) == 2
+    await import_excel(_upload(workbook), db=db)
+    assert await db.scalar(select(func.count()).select_from(ProductModel)) == 3
+    assert await db.scalar(select(ConfigValue.id).where(ConfigValue.model_id == 1)) is None
+    assert await db.scalar(select(ProductModelIdentity.id).where(ProductModelIdentity.model_id == 1)) is None
+    assert not (await db.get(ProductModel, 1)).is_enabled
 
 
 @pytest.mark.asyncio

@@ -43,55 +43,87 @@ async def identity_records(db: AsyncSession, series_id: int | None = None):
     return list((await db.execute(query)).all())
 
 
+def model_display_names(entries) -> dict[int, str]:
+    """Disambiguate namesakes for display only. Persist the full UUID and raw name."""
+    groups = {}
+    for model_id, series_id, name, source in entries:
+        groups.setdefault((series_id, name), {})[model_id] = source
+    labels = {}
+    for (_, name), sources in groups.items():
+        if len(sources) == 1:
+            labels[next(iter(sources))] = name
+            continue
+        for model_id, source in sources.items():
+            tag = source[:8] if source else f"ID {model_id}"
+            if source and any(other_id != model_id and (other or "").startswith(tag)
+                              for other_id, other in sources.items()):
+                tag = source
+            labels[model_id] = f"[{tag}] {name}"
+    return labels
+
+
+async def catalog_display_names(db: AsyncSession, series_id: int | None = None) -> dict[int, str]:
+    query = (
+        select(ProductModel.id, ProductModel.series_id, ProductModel.name, ProductModelIdentity.source_uuid)
+        .outerjoin(ProductModelIdentity, ProductModelIdentity.model_id == ProductModel.id)
+        .where(active_model_filter(include_disabled=True))
+    )
+    if series_id is not None:
+        query = query.where(ProductModel.series_id == series_id)
+    return model_display_names(await db.execute(query))
+
+
 async def inspect_import_model(
-    db: AsyncSession,
-    series_id: int,
-    raw: str,
+    db: AsyncSession, series_id: int, raw: str, *, source_only: bool = False,
 ) -> tuple[str, str | None, ProductModel | None, ProductModelIdentity | None]:
-    """Resolve an import header and validate identity conflicts without writing."""
+    """Use the series-scoped UUID first. Never guess between namesakes."""
     name, source_uuid = parse_model_header(raw)
     records = await identity_records(db, series_id)
-    known = next(((identity, model) for identity, model in records if source_uuid and identity.source_uuid == source_uuid), None)
-    names = (await db.execute(select(ProductModel).where(ProductModel.series_id == series_id, ProductModel.name == name, active_model_filter(include_disabled=True)))).scalars().all()
-    if len(names) > 1:
-        raise ValueError(f"系列内存在重复机型名 {name}，请先核对身份")
-    named = names[0] if names else None
-    if known:
-        identity, model = known
-        if named is not None and named.id != model.id:
-            raise ValueError(f"机型 {name} 的源编号与现有记录冲突")
-        if any(candidate.id != model.id and name in json.loads(record.aliases_json) for record, candidate in records):
-            raise ValueError(f"机型 {name} 已是另一身份的曾用名，不能自动改名")
-    else:
-        alias_matches = [(identity, model) for identity, model in records if name in json.loads(identity.aliases_json)]
-        if len(alias_matches) > 1:
-            raise ValueError(f"机型曾用名 {name} 对应多个身份")
-        if named is not None and any(candidate.id != named.id for _, candidate in alias_matches):
-            raise ValueError(f"机型 {name} 已是另一身份的曾用名，不能绑定新的记录")
-        model = named or (alias_matches[0][1] if alias_matches else None)
-        identity = next((identity for identity, candidate in records if model is not None and candidate.id == model.id), None)
-        if identity is not None and source_uuid and identity.source_uuid != source_uuid:
-            raise ValueError(f"同名机型 {name} 的源编号不同，不能自动合并")
-    return name, source_uuid, model, identity
+    if source_uuid:
+        for identity, model in records:
+            if identity.source_uuid == source_uuid:
+                return name, source_uuid, model, identity
+        # Multiple incoming UUIDs must not race to claim one unbound legacy row.
+        if source_only:
+            return name, source_uuid, None, None
+
+    names = (await db.scalars(select(ProductModel).where(
+        ProductModel.series_id == series_id, ProductModel.name == name,
+        active_model_filter(include_disabled=True),
+    ))).all()
+    candidates = {model.id: model for model in names}
+    identities = {model.id: record for record, model in records}
+    for record, model in records:
+        if name in json.loads(record.aliases_json):
+            candidates[model.id] = model
+    if source_uuid:
+        # Preserve the legacy one-to-one upgrade only for an unbound exact name.
+        if len(candidates) != 1 or not names or names[0].id in identities:
+            return name, source_uuid, None, None
+    if len(candidates) > 1:
+        raise ValueError(f"机型 {name} 对应多条记录，请在表头提供源编号（机型名称//UUID）")
+    model = next(iter(candidates.values()), None)
+    return name, source_uuid, model, identities.get(model.id) if model else None
 
 
-async def resolve_import_model_readonly(db: AsyncSession, series_id: int, raw: str) -> ProductModel | None:
+async def resolve_import_model_readonly(
+    db: AsyncSession, series_id: int, raw: str, *, source_only: bool = False,
+) -> ProductModel | None:
     """Validate the same identity rules as import, without creating or changing rows."""
-    _, _, model, _ = await inspect_import_model(db, series_id, raw)
+    _, _, model, _ = await inspect_import_model(db, series_id, raw, source_only=source_only)
     return model
 
 
 async def validate_manual_model_name(
     db: AsyncSession, series_id: int, raw: str, model: ProductModel | None = None,
 ) -> str:
-    """Manual edits obey the same primary-name and alias ownership as import."""
+    """Manual edits without a source cannot claim another model's identity."""
     name, source_uuid = parse_model_header(raw)
     if source_uuid is not None:
         raise ValueError("请仅填写机型名称，源编号由导入身份维护")
-    records = await identity_records(db, series_id)
-    identity = next((record for record, owner in records if model and owner.id == model.id), None)
-    header = f"{name}//{identity.source_uuid}" if identity else name
-    _, _, owner, _ = await inspect_import_model(db, series_id, header)
+    if model is not None and name == model.name:
+        return name
+    _, _, owner, _ = await inspect_import_model(db, series_id, name)
     if owner is not None and (model is None or owner.id != model.id):
         raise ValueError(f"机型名称 {name} 已被现有主名或曾用名占用")
     return name
@@ -116,9 +148,9 @@ async def rename_model(db: AsyncSession, model: ProductModel, name: str) -> None
     model.name = name
 
 
-async def resolve_import_model(db: AsyncSession, series_id: int, raw: str, start: int, end: int, order: int) -> ProductModel:
+async def resolve_import_model(db: AsyncSession, series_id: int, raw: str, start: int, end: int, order: int, *, source_only: bool = False) -> ProductModel:
     await serialize_catalog_write(db, "product_models")
-    name, source_uuid, model, identity = await inspect_import_model(db, series_id, raw)
+    name, source_uuid, model, identity = await inspect_import_model(db, series_id, raw, source_only=source_only)
     if model is None:
         model = ProductModel(series_id=series_id, name=name, sort_order=order)
         db.add(model)

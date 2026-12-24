@@ -39,3 +39,24 @@ test('saved old-name groups resolve a renamed model through source identity or a
  assert.deepEqual(resolveGroupModels({ models: [{ name: 'anything', seriesName: 'China', source_uuid: 'same-source' }] }, renamed), { ids: [77], missing: 0 })
  assert.deepEqual(resolveGroupModels({ models: [{ name: 'VINNO 9 综合版', seriesName: 'China', source_uuid: 'different-source' }] }, renamed), { ids: [], missing: 1 })
 })
+
+test('namesakes keep distinct headers, saved identities and selection across reordered IDs', async () => {
+  const { getModelShortName } = await import('../src/utils/modelHelpers.js')
+  const { buildModelSelectionTree } = await import('../src/utils/modelSelectionTree.js')
+  const pair = ['12345678', 'abcd9876'].map((prefix, i) => ({
+    id: i + 1, name: 'M', seriesId: 1, seriesName: 'China',
+    source_uuid: prefix + '-2222-4333-8444-111111111111', displayName: '[' + prefix + '] M'
+  }))
+  const byId = new Map(pair.map(m => [m.id, m]))
+  assert.deepEqual([1, 2].map(id => getModelShortName(byId, id)), ['[12345678] M', '[abcd9876] M'])
+  const saved = buildModelSelectionGroup('pair', [2, 1], byId, 'test')
+  assert.deepEqual(saved.models.map(m => m.name), ['M', 'M'])
+  const swapped = new Map(pair.map(m => [3 - m.id, { ...m, id: 3 - m.id }]))
+  assert.deepEqual(resolveGroupModels(saved, swapped), { ids: [1, 2], missing: 0 })
+  const tree = buildModelSelectionTree(
+    [{ models: pair.map(m => ({ id: m.id, name: m.displayName })) }],
+    [{ name: 'All', sub_series: ['Set'] }],
+    { catalog: pair.map(m => ({ ...m, series: 'China', series_id: 1 })), groups: [{ name: 'Set', model_ids: [1, 2] }] }
+  )
+  assert.deepEqual(tree[0].groups[0].models.map(m => m.name), pair.map(m => m.displayName))
+})
