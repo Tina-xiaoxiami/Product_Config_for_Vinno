@@ -48,10 +48,12 @@ async def test_uuid_rename_keeps_model_id_and_preserves_alias(db):
     assert (await db.scalar(select(func.count()).select_from(ProductModel))) == 1
 
 @pytest.mark.asyncio
-async def test_different_source_uuid_cannot_reuse_same_name(db):
-    await resolve_import_model(db, 1, f'Name//{SOURCE}', 6, 9, 0)
-    with pytest.raises(ValueError):
-        await resolve_import_model(db, 1, f'Name//{OTHER}', 6, 9, 0)
+async def test_different_source_uuids_share_name_but_not_identity(db):
+    first = await resolve_import_model(db, 1, f'Name//{SOURCE}', 6, 9, 0)
+    second = await resolve_import_model(db, 1, f'Name//{OTHER}', 6, 9, 0)
+    assert first.id != second.id
+    with pytest.raises(ValueError, match="源编号"):
+        await resolve_import_model(db, 1, 'Name', 6, 9, 0)
 
 @pytest.mark.asyncio
 async def test_identity_is_scoped_by_series_and_legacy_headers_still_work(db):
@@ -113,12 +115,13 @@ async def test_import_rename_only_creates_no_configuration_change(db):
     assert (await db.scalar(select(func.count()).select_from(ConfigDraft))) == 0
 
 @pytest.mark.asyncio
-async def test_known_uuid_rename_cannot_claim_another_models_alias(db):
+async def test_known_uuid_rename_keeps_identity_even_when_name_is_an_alias(db):
     await resolve_import_model(db, 1, f'Old//{SOURCE}', 6, 9, 0)
     await resolve_import_model(db, 1, f'New//{SOURCE}', 6, 9, 0)
-    await resolve_import_model(db, 1, f'Other//{OTHER}', 10, 13, 1)
-    with pytest.raises(ValueError):
-        await resolve_import_model(db, 1, f'Old//{OTHER}', 10, 13, 1)
+    other = await resolve_import_model(db, 1, f'Other//{OTHER}', 10, 13, 1)
+    assert (await resolve_import_model(db, 1, f'Old//{OTHER}', 10, 13, 1)).id == other.id
+    with pytest.raises(ValueError, match="源编号"):
+        await resolve_import_model(db, 1, 'Old', 10, 13, 1)
 
 
 @pytest.mark.asyncio
@@ -226,7 +229,42 @@ async def test_repair_script_preservation_failure_rolls_back_before_commit(db, t
 async def test_unknown_uuid_cannot_bind_untracked_row_using_another_alias(db):
     await resolve_import_model(db, 1, f'Old//{SOURCE}', 6, 9, 0)
     await resolve_import_model(db, 1, f'New//{SOURCE}', 6, 9, 0)
-    db.add(ProductModel(series_id=1, name='Old'))
+    unbound = ProductModel(series_id=1, name='Old')
+    db.add(unbound)
     await db.flush()
-    with pytest.raises(ValueError):
-        await resolve_import_model(db, 1, f'Old//{OTHER}', 10, 13, 1)
+    other = await resolve_import_model(db, 1, f'Old//{OTHER}', 10, 13, 1)
+    assert other.id != unbound.id
+    assert await db.scalar(select(func.count()).select_from(ProductModel)) == 3
+
+
+@pytest.mark.asyncio
+async def test_snapshot_and_comparison_identify_same_name_columns_even_when_filtered(db):
+    from app.services.version_comparison import build_comparison_matrix
+
+    first = await resolve_import_model(db, 1, f'M//{SOURCE}', 6, 9, 0)
+    second = await resolve_import_model(db, 1, f'M//{OTHER}', 10, 13, 1)
+    history = {
+        "models": [
+            {"id": 501, "name": "M", "source_uuid": OTHER},
+            {"id": 502, "name": "M", "source_uuid": SOURCE},
+        ],
+        "items": [{"ipn": "100", "values": {
+            "501": {"current_config": "O"}, "502": {"current_config": "X"}
+        }}],
+    }
+    snap = await normalize_snapshot(db, 1, history)
+    assert snap["items"][0]["values"] == {
+        str(first.id): {"current_config": "X"}, str(second.id): {"current_config": "O"}
+    }
+    rows, models = build_comparison_matrix(snap, snap, {}, {}, [second.id])
+    assert models == [{"id": second.id, "name": f"[{OTHER[:8]}] M"}]
+    assert set(rows[0]["old_values"]) == {str(second.id)}
+    assert rows[0]["old_values"][str(second.id)]["current_config"] == "O"
+
+
+def test_source_labels_never_collapse_matching_short_prefixes():
+    from app.services.model_identity import model_display_names
+
+    same_prefix = SOURCE[:8] + OTHER[8:]
+    labels = model_display_names([(1, 1, "M", SOURCE), (2, 1, "M", same_prefix), (3, 2, "M", SOURCE)])
+    assert labels == {1: f"[{SOURCE}] M", 2: f"[{same_prefix}] M", 3: "M"}

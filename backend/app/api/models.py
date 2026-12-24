@@ -11,7 +11,7 @@ from app.models import ProductSeries, ProductModel
 from app.schemas.model import ProductModelCreate, ProductModelResponse, ProductModelListResponse, ProductModelUpdate, ProductModelEnabledUpdate
 
 from app.services.model_identity import (
-    active_model_filter, model_identity_metadata, rename_model, validate_manual_model_name,
+    active_model_filter, model_display_names, model_identity_metadata, rename_model, validate_manual_model_name,
 )
 from app.services.write_serialization import serialize_catalog_write
 
@@ -101,13 +101,20 @@ async def get_models(
     count_result = await db.execute(count_query)
     total = count_result.scalar()
 
-    identities = await model_identity_metadata(db, [int(item.id) for item in items])
     # Resolve against all active models so pagination cannot hide ambiguities.
     catalog = list((await db.execute(select(ProductModel).where(active_model_filter(include_disabled=True)))).scalars().all())
     parents = {row.id: row.name for row in (await db.execute(select(ProductSeries.id, ProductSeries.name))).all()}
+    identities = await model_identity_metadata(db, [model.id for model in catalog])
+    labels = model_display_names(
+        (m.id, m.series_id, m.name, identities.get(m.id, {}).get("source_uuid")) for m in catalog
+    )
     memberships, problems = read_subseries(catalog, parents)
     return ProductModelListResponse(
-        items=[{**_model_response(item, mappings.get(int(item.id), []), identities.get(int(item.id))), "sub_series": memberships.get(item.id, [])} for item in items],
+        items=[{
+            **_model_response(item, mappings.get(item.id, []), identities.get(item.id)),
+            "display_name": labels[item.id],
+            "sub_series": memberships.get(item.id, []),
+        } for item in items],
         sub_series_problems=problems,
         total=total,
     )

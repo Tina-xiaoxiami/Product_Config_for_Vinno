@@ -31,7 +31,7 @@ from app.services.config_history import (
     resolve_snapshot_item,
     restore_series_snapshot,
 )
-from app.services.model_identity import MERGED_STATUS, normalize_snapshot
+from app.services.model_identity import MERGED_STATUS, catalog_display_names, normalize_snapshot
 from app.services.draft_integrity import (
     DraftIntegrityError,
     consolidate_identical_drafts,
@@ -323,13 +323,11 @@ async def get_draft_list(
     items_result = await db.execute(select(ConfigItem))
     items = {i.id: i for i in items_result.scalars().all()}
 
-    models_result = await db.execute(select(ProductModel))
-    models = {m.id: m for m in models_result.scalars().all()}
+    labels = await catalog_display_names(db)
 
     draft_list = []
     for d in drafts:
         item = items.get(d.item_id)
-        model = models.get(d.model_id)
 
         draft_list.append({
             "id": d.id,
@@ -338,7 +336,7 @@ async def get_draft_list(
             "change_type": d.change_type,
             "rd_name": item.rd_name if item else None,
             "ipn": item.ipn if item else None,
-            "model_name": model.name if model else None,
+            "model_name": labels.get(d.model_id),
             "field_name": d.field_name,
             "old_value": d.old_value,
             "new_value": d.new_value
@@ -604,7 +602,7 @@ async def preview_draft_submission(batch_id: str, data: DraftSubmitRequest, db: 
     selected = _select_submission_drafts(all_drafts, data)
     model_ids = {draft.model_id for draft in selected if draft.model_id is not None}
     models = list((await db.execute(select(ProductModel).where(ProductModel.id.in_(model_ids)))).scalars().all()) if model_ids else []
-    model_names = {model.id: model.name for model in models}
+    model_names = await catalog_display_names(db, batch.series_id)
     series = await db.get(ProductSeries, batch.series_id)
     fields = {field for draft in selected for field in ((draft.field_name,) if draft.field_name else CONFIG_FIELDS)}
     counts = _draft_counts(selected)
@@ -617,7 +615,7 @@ async def preview_draft_submission(batch_id: str, data: DraftSubmitRequest, db: 
         "total_items": len({draft.item_id for draft in selected}),
         "total_changes": len(selected), "total_models": len(model_ids),
         "fields": [field for field in CONFIG_FIELDS if field in fields],
-        "models": [{"id": model.id, "name": model.name} for model in models],
+        "models": [{"id": model.id, "name": model_names[model.id]} for model in models],
         "change_counts": {kind: counts[kind] for kind in CHANGE_TYPES},
         "remaining_changes": len(all_drafts) - len(selected),
         "drafts": _submission_preview_records(selected, items, model_names, working_snapshot, baseline),

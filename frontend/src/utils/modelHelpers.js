@@ -7,6 +7,7 @@
 export function getModelShortName(allModelsMap, modelId) {
   const m = allModelsMap.get(modelId)
   if (!m) return ''
+  if (m.displayName && m.displayName !== m.name) return m.displayName
   const modelName = m.name
   const seriesName = m.seriesName
 

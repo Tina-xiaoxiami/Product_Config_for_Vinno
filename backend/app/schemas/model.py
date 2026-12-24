@@ -50,6 +50,7 @@ class ProductModelResponse(ProductModelBase):
     created_at: datetime
     updated_at: Optional[datetime] = None
     source_uuid: Optional[str] = None
+    display_name: Optional[str] = None
     aliases: List[str] = Field(default_factory=list)
     registration_packages: List[ProductModelRegistrationPackage] = Field(
         default_factory=list

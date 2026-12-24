@@ -36,7 +36,7 @@ from app.services.config_history import (
 )
 from app.services.cart_release import has_cart_changes, save_cart_check
 from app.services.version_comparison import (
-    build_comparison_matrix, export_comparison_matrix, normalize_comparison_snapshot,
+    build_comparison_matrix, comparison_model_names, export_comparison_matrix, normalize_comparison_snapshot,
 )
 
 
@@ -639,6 +639,7 @@ async def export_version_compare(
         filename = f"version_compare_{version1.version_number}_{version2.version_number}.xlsx"
         return StreamingResponse(output, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={"Content-Disposition": f"attachment; filename=version_compare.xlsx; filename*=UTF-8''{quote(filename, safe='')}"})
 
+    labels = comparison_model_names(snapshot1, snapshot2)
     # 计算差异
     added = []
     modified = []
@@ -675,12 +676,7 @@ async def export_version_compare(
                 old = v1.get(field)
                 new = v2.get(field)
                 if old != new:
-                    model_name = ""
-                    for m in snapshot2.get("models", []):
-                        if str(m.get("id")) == model_id_str:
-                            model_name = m.get("name", "")
-                            break
-
+                    model_name = labels.get(int(model_id_str), "")
                     modified.append({
                         "rd_name": item1.get("rd_name"),
                         "ipn": item1.get("ipn"),

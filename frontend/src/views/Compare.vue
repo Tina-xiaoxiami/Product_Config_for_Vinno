@@ -673,7 +673,7 @@ const loadModels = async () => {
     results.forEach((res, idx) => {
       const seriesId = seriesIds[idx]
       const seriesName = seriesList.value.find(s => s.id === seriesId)?.name || ''
-      for (const m of (res.items || [])) models.set(m.id, { id: m.id, name: m.name, seriesId, seriesName })
+      for (const m of (res.items || [])) models.set(m.id, { id: m.id, name: m.display_name || m.name, seriesId, seriesName })
     })
     allModelsMap.value = models
     selectedModels.value = previousSelectedModels.filter(mid => models.has(mid))

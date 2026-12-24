@@ -46,8 +46,8 @@ async def test_manual_rename_preserves_alias_import_and_history(db):
     assert version.snapshot_data == original
     assert (await resolve_import_model(db, 1, "Old", 1, 4, 0)).id == model.id
     assert (await resolve_import_model(db, 1, "New", 1, 4, 0)).id == model.id
-    with pytest.raises(ValueError, match="源编号"):
-        await resolve_import_model(db, 1, "New//11382324-b343-4924-8dc2-a2d132c694a3", 1, 4, 0)
+    other = await resolve_import_model(db, 1, "New//11382324-b343-4924-8dc2-a2d132c694a3", 1, 4, 0)
+    assert other.id != model.id
 
 
 @pytest.mark.asyncio
