@@ -3,7 +3,7 @@
 """
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from typing import Optional
 from copy import deepcopy
@@ -32,6 +32,8 @@ from app.services.config_history import (
     restore_series_snapshot,
 )
 from app.services.model_identity import MERGED_STATUS, catalog_display_names, normalize_snapshot
+from app.services.draft_models import imported_model_ids, release_imported_models, remove_unpublished_models
+from app.services.write_serialization import serialize_catalog_write
 from app.services.draft_integrity import (
     DraftIntegrityError,
     consolidate_identical_drafts,
@@ -255,6 +257,7 @@ async def get_current_draft_batch(
             "series_id": batch.series_id,
             "status": batch.status,
             "total_count": counts["total"],
+            "imported_model_count": len(await imported_model_ids(db, batch.id)),
             "create_count": counts["create"],
             "update_count": counts["update"],
             "delete_count": counts["delete"],
@@ -717,9 +720,20 @@ async def submit_draft_batch(
     counts = await _refresh_batch_counts(db, batch)
     remaining_drafts = await _drafts_for_batch(db, batch_id)
 
-    snapshot = await build_series_snapshot(db, batch.series_id)
+    # A partial release must not publish empty headers for models still in draft.
+    pending_models = set()
+    if remaining_drafts:
+        released = {d.model_id for d in drafts}
+        baseline = await _latest_snapshot(db, batch.series_id)
+        released.update(int(m["id"]) for m in baseline.get("models", []))
+        await release_imported_models(db, batch.id, released)
+        pending_models = await imported_model_ids(db, batch.id)
+    else:
+        await release_imported_models(db, batch.id)
+    snapshot = await build_series_snapshot(db, batch.series_id, exclude_model_ids=pending_models)
     snapshot = await _rewind_snapshot_for_remaining_drafts(
-        db, batch.series_id, snapshot, remaining_drafts, validated_items
+        db, batch.series_id, snapshot,
+        [draft for draft in remaining_drafts if draft.model_id not in pending_models], validated_items
     )
 
     # 创建版本记录
@@ -841,6 +855,7 @@ async def _process_single_batch_submit(
     await save_cart_check(db, version, "draft")
 
     # 更新批次状态
+    await release_imported_models(db, batch.id)
     batch.status = "submitted"
     batch.submitted_at = utcnow()
     batch.total_count = 0
@@ -857,6 +872,17 @@ async def _process_single_batch_submit(
     }
 
 
+async def _discard_batch(db: AsyncSession, batch: DraftBatch) -> int:
+    snapshot = await _latest_snapshot(db, batch.series_id)
+    await db.execute(delete(ConfigDraft).where(ConfigDraft.batch_id == batch.id))
+    await restore_series_snapshot(db, batch.series_id, snapshot)
+    removed = await remove_unpublished_models(db, batch, snapshot)
+    _set_batch_counts(batch, _draft_counts([]))
+    batch.status = "discarded"
+    await db.commit()
+    return removed
+
+
 @router.post("/batch/discard", response_model=BatchDiscardResponse)
 async def batch_discard_drafts(
     data: BatchDiscardRequest,
@@ -867,7 +893,7 @@ async def batch_discard_drafts(
 
     for batch_id in data.batch_ids:
         try:
-            # 使用现有的 discard 逻辑
+            await serialize_catalog_write(db, "product_models")
             result = await db.execute(select(DraftBatch).where(DraftBatch.id == batch_id))
             batch = result.scalar_one_or_none()
 
@@ -876,6 +902,7 @@ async def batch_discard_drafts(
                     batch_id=batch_id, series_id=0,
                     success=False, message="草稿批次不存在"
                 ))
+                await db.rollback()
                 continue
             if batch.status != "draft":
                 results.append(BatchDiscardResult(
@@ -884,30 +911,16 @@ async def batch_discard_drafts(
                     success=False,
                     message=f"草稿已提交或已废弃 (status={batch.status})",
                 ))
+                await db.rollback()
                 continue
 
             series_id = batch.series_id
 
-            await restore_series_snapshot(db, series_id, await _latest_snapshot(db, series_id))
-
-            # 删除该批次的所有 ConfigDraft
-            drafts_to_del = await db.execute(
-                select(ConfigDraft).where(ConfigDraft.batch_id == batch_id)
-            )
-            for draft in drafts_to_del.scalars().all():
-                await db.delete(draft)
-
-            # 重置统计并废弃
-            batch.total_count = 0
-            batch.create_count = 0
-            batch.update_count = 0
-            batch.delete_count = 0
-            batch.status = "discarded"
-            await db.commit()
-
+            removed = await _discard_batch(db, batch)
+            message = f"数据已回滚，已移除 {removed} 个草稿新增机型" if removed else "数据已回滚"
             results.append(BatchDiscardResult(
                 batch_id=batch_id, series_id=series_id,
-                success=True, message="数据已回滚"
+                success=True, message=message
             ))
         except Exception as e:
             results.append(BatchDiscardResult(
@@ -986,6 +999,7 @@ async def discard_draft_batch(
 ):
     """废弃草稿批次（回滚 ConfigValue 和 ConfigItem 数据到最近一次提交版本）"""
     try:
+        await serialize_catalog_write(db, "product_models")
         result = await db.execute(select(DraftBatch).where(DraftBatch.id == batch_id))
         batch = result.scalar_one_or_none()
 
@@ -994,32 +1008,13 @@ async def discard_draft_batch(
         if batch.status != "draft":
             raise HTTPException(status_code=400, detail="草稿已提交或已废弃")
 
-        series_id = batch.series_id
-
-        # 先删草稿（避免后续操作受 FK 约束影响）
-        drafts_to_delete = await db.execute(
-            select(ConfigDraft).where(ConfigDraft.batch_id == batch_id)
-        )
-        for draft in drafts_to_delete.scalars().all():
-            await db.delete(draft)
-
-        await restore_series_snapshot(db, series_id, await _latest_snapshot(db, series_id))
-
-        # 重置批次统计
-        batch.total_count = 0
-        batch.create_count = 0
-        batch.update_count = 0
-        batch.delete_count = 0
-
-        # 设置批次状态
-        batch.status = "discarded"
-
-        await db.commit()
-
-        return {"message": "草稿已废弃，数据已回滚"}
+        removed = await _discard_batch(db, batch)
+        return {"message": "草稿已废弃，数据已回滚", "removed_model_count": removed}
     except HTTPException:
+        await db.rollback()
         raise
     except Exception as e:
+        await db.rollback()
         import traceback
         traceback.print_exc()
         raise HTTPException(status_code=500, detail=f"废弃失败: {str(e)}")

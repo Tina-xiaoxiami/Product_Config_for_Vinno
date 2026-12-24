@@ -34,6 +34,14 @@ class DraftBatch(Base):
     drafts = relationship("ConfigDraft", back_populates="batch", cascade="all, delete-orphan")
 
 
+class DraftImportedModel(Base):
+    """Only models first created by this unsubmitted Excel import batch."""
+    __tablename__ = "draft_imported_models"
+
+    batch_id = Column(String(50), ForeignKey("draft_batches.id", ondelete="CASCADE"), primary_key=True)
+    model_id = Column(Integer, ForeignKey("product_models.id", ondelete="CASCADE"), primary_key=True)
+
+
 class ConfigDraft(Base):
     """配置草稿表"""
     __tablename__ = "config_drafts"

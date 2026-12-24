@@ -1860,3 +1860,77 @@ async def test_original_export_never_substitutes_another_model_when_source_is_mi
     with pytest.raises(HTTPException, match="未找到机型") as error:
         await import_export.export_original_excel(OriginalExportRequest(model_ids=[1]), db)
     assert error.value.status_code == 422
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("multi", [False, True])
+async def test_discard_removes_only_models_created_by_import_and_allows_reimport(db, multi):
+    from app.api.drafts import batch_discard_drafts, discard_draft_batch
+    from app.schemas.draft import BatchDiscardRequest
+
+    await _seed_config(db, with_snapshot=True)
+    db.add(ProductModel(id=2, series_id=1, name="Manual"))
+    await db.commit()
+    incoming = _workbook([("China", f"M//{OTHER_UUID}"), ("China", "Manual")],
+                         values=["X"] * 8)
+    await import_excel(_upload(incoming), db=db)
+    await import_excel(_upload(incoming), db=db)
+    await import_excel(_upload(_workbook([("China", "Extra")])), db=db)
+    batch_id = await db.scalar(select(DraftBatch.id).where(DraftBatch.status == "draft"))
+    assert await db.scalar(select(func.count()).select_from(ProductModel)) == 4
+    if multi:
+        response = await batch_discard_drafts(BatchDiscardRequest(batch_ids=[batch_id]), db)
+        assert response.discarded_count == 1, response
+    else:
+        await discard_draft_batch(batch_id, db)
+    assert set(await db.scalars(select(ProductModel.id))) == {1, 2}
+    assert list(await db.scalars(select(ProductModelIdentity.source_uuid))) == [SOURCE_UUID]
+    assert (await db.execute(select(ConfigValue.model_id, ConfigValue.current_config))).all() == [(1, "CURRENT")]
+    await import_excel(_upload(incoming), db=db)
+    assert set(await db.scalars(select(ProductModelIdentity.source_uuid))) == {SOURCE_UUID, OTHER_UUID}
+
+
+@pytest.mark.asyncio
+async def test_import_discard_keeps_independently_referenced_model(db):
+    from app.api.drafts import discard_draft_batch
+    from app.models import ChangeLog
+    from app.models.knowledge import KnowledgeConfigurationAnswerRevision
+
+    await import_excel(_upload(_workbook([("China", "Linked"), ("China", "Temporary"),
+                                          ("China", "Logged")], values=["X"] * 12)), db=db)
+    batch_id = await db.scalar(select(DraftBatch.id))
+    linked = await db.scalar(select(ProductModel.id).where(ProductModel.name == "Linked"))
+    logged = await db.scalar(select(ProductModel.id).where(ProductModel.name == "Logged"))
+    db.add(ChangeLog(series_id=1, model_id=logged, change_type="create"))
+    db.add(KnowledgeConfigurationAnswerRevision(recipe="q", model_id=linked, payload_json="{}"))
+    await db.commit()
+    await discard_draft_batch(batch_id, db)
+    assert set(await db.scalars(select(ProductModel.id))) == {linked, logged}
+
+
+@pytest.mark.asyncio
+async def test_partial_submission_keeps_only_published_imported_model_on_discard(db):
+    from app.api.drafts import discard_draft_batch, submit_draft_batch
+    from app.schemas.draft import DraftSubmitRequest
+
+    await import_excel(_upload(_workbook([("China", "Keep"), ("China", "Discard")],
+                                         values=["X"] * 8)), db=db)
+    batch_id = await db.scalar(select(DraftBatch.id))
+    keep = await db.scalar(select(ProductModel.id).where(ProductModel.name == "Keep"))
+    await submit_draft_batch(batch_id, DraftSubmitRequest(model_ids=[keep]), db)
+    await discard_draft_batch(batch_id, db)
+    assert list(await db.scalars(select(ProductModel.id))) == [keep]
+    assert list(await db.scalars(select(ConfigValue.model_id))) == [keep]
+
+
+@pytest.mark.asyncio
+async def test_discard_import_with_only_na_model(db):
+    from app.api.drafts import discard_draft_batch, get_current_draft_batch
+
+    workbook = _workbook([("China", "Temporary")], values=["N/A"] * 4)
+    await import_excel(_upload(workbook), db=db)
+    batch = (await get_current_draft_batch(1, db))["batch"]
+    assert batch["total_count"] == 0
+    assert batch["imported_model_count"] == 1
+    await discard_draft_batch(batch["id"], db)
+    assert await db.scalar(select(ProductModel.id)) is None

@@ -148,13 +148,18 @@ async def rename_model(db: AsyncSession, model: ProductModel, name: str) -> None
     model.name = name
 
 
-async def resolve_import_model(db: AsyncSession, series_id: int, raw: str, start: int, end: int, order: int, *, source_only: bool = False) -> ProductModel:
+async def resolve_import_model(
+    db: AsyncSession, series_id: int, raw: str, start: int, end: int, order: int,
+    *, source_only: bool = False, created_ids: set[int] | None = None,
+) -> ProductModel:
     await serialize_catalog_write(db, "product_models")
     name, source_uuid, model, identity = await inspect_import_model(db, series_id, raw, source_only=source_only)
     if model is None:
         model = ProductModel(series_id=series_id, name=name, sort_order=order)
         db.add(model)
         await db.flush()
+        if created_ids is not None:
+            created_ids.add(model.id)
     if identity is None and source_uuid:
         identity = ProductModelIdentity(series_id=series_id, model_id=model.id, source_uuid=source_uuid, aliases_json="[]", historical_ids_json="[]")
         db.add(identity)
