@@ -1706,7 +1706,8 @@ async def test_export_in_original_format_changes_managed_values_only(db):
     upload = _upload(original)
     original_bytes = upload.file.getvalue()
 
-    exported_bytes, unmatched = await export_original_workbook(db, original_bytes, "source.xlsx", {1})
+    exported_bytes, unmatched, matched = await export_original_workbook(db, original_bytes, "source.xlsx", {1})
+    assert matched == {1}
     assert unmatched == 1
     exported = openpyxl.load_workbook(io.BytesIO(exported_bytes))
     assert exported.sheetnames == original.sheetnames
@@ -1745,7 +1746,7 @@ async def test_original_export_retains_multi_series_layout_and_clears_pending_de
     ])
     await db.commit()
     original = _workbook([("China", "M"), ("Overseas", "Other")], values=["OLD"] * 8)
-    contents, _ = await export_original_workbook(db, _upload(original).file.getvalue(), "source.xlsx", {1, 2})
+    contents, _, _ = await export_original_workbook(db, _upload(original).file.getvalue(), "source.xlsx", {1, 2})
     exported = openpyxl.load_workbook(io.BytesIO(contents))
     assert list(exported.active.values)[0][5:10] == ("China", None, None, None, "Overseas")
     assert [exported.active.cell(5, c).value for c in range(6, 14)] == [
@@ -1785,7 +1786,7 @@ async def test_original_export_prunes_model_groups_and_rebases_native_excel_rule
     original.create_sheet("Instructions")["A1"] = "Keep"
     content = _upload(original).file.getvalue()
 
-    output, _ = await export_original_workbook(db, content, "source.xlsx", {3})
+    output, _, _ = await export_original_workbook(db, content, "source.xlsx", {3})
     exported = openpyxl.load_workbook(io.BytesIO(output))
     result = exported.active
     assert result.max_column == 9
@@ -1934,3 +1935,41 @@ async def test_discard_import_with_only_na_model(db):
     assert batch["imported_model_count"] == 1
     await discard_draft_batch(batch["id"], db)
     assert await db.scalar(select(ProductModel.id)) is None
+
+
+@pytest.mark.asyncio
+async def test_original_export_latest_import_skips_absent_namesake_without_substitution(db):
+    first = _workbook([("China", f"M//{SOURCE_UUID}"), ("China", f"M//{OTHER_UUID}")],
+                      values=["X"] * 4 + ["O"] * 4)
+    await import_excel(_upload(first), db=db)
+    ids = dict((await db.execute(select(ProductModelIdentity.source_uuid, ProductModelIdentity.model_id))).all())
+    latest = _workbook([("China", f"M//{OTHER_UUID}")], values=["O"] * 4)
+    await import_excel(_upload(latest), db=db)
+    selected = [ids[SOURCE_UUID], ids[OTHER_UUID], ids[SOURCE_UUID]]
+    response = await import_export.export_original_excel(OriginalExportRequest(model_ids=selected), db)
+    assert response.headers["x-skipped-model-count"] == "1"
+    assert response.headers["x-skipped-model-ids"] == str(ids[SOURCE_UUID])
+    sheet = openpyxl.load_workbook(io.BytesIO(await _response_bytes(response))).active
+    assert sheet.max_column == 9
+    assert sheet["F2"].value == f"M//{OTHER_UUID}"
+    assert sheet["F5"].value == "O"
+    with pytest.raises(HTTPException, match="均未匹配") as error:
+        await import_export.export_original_excel(OriginalExportRequest(model_ids=[ids[SOURCE_UUID]]), db)
+    assert error.value.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_original_export_omits_unmatched_workbooks_and_series_without_import(db):
+    await import_excel(_upload(_workbook([("China", "M")]), "china.xlsx"), db=db)
+    await import_excel(_upload(_workbook([("Other", "Old")]), "other.xlsx"), db=db)
+    await import_excel(_upload(_workbook([("Other", "New")]), "other.xlsx"), db=db)
+    db.add(ProductSeries(id=10, name="Manual"))
+    await db.flush()
+    db.add(ProductModel(id=10, name="Manual", series_id=10))
+    await db.commit()
+    ids = dict((await db.execute(select(ProductModel.name, ProductModel.id))).all())
+    selected = [ids["M"], ids["Old"], ids["Manual"]]
+    response = await import_export.export_original_excel(OriginalExportRequest(model_ids=selected), db)
+    assert response.headers["content-type"].endswith("spreadsheetml.sheet")
+    assert response.headers["x-skipped-model-count"] == "2"
+    assert openpyxl.load_workbook(io.BytesIO(await _response_bytes(response))).active["F2"].value == "M"

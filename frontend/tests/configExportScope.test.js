@@ -140,3 +140,15 @@ test('filtered export freezes the row and field scope while pending draft writes
   assert.deepEqual(app.calls[0].params.visible_item_fields, ['zh_desc'])
   assert.deepEqual(app.downloads, ['Export_SpecExcel_当前筛选结果.xlsx'])
 })
+
+test('partial original export downloads the file and names missing models alongside unmatched rows', async () => {
+  const app = exporter({ response: async () => ({
+    blob: new Blob(), filename: 'export.xlsx', skippedModelCount: 1, skippedModelIds: [10], unmatchedRows: 2
+  }) })
+  app.allModelsMap.value.get(10).displayName = '[12345678] M'
+  await app.handleExport('original')
+  assert.deepEqual(app.downloads, ['export.xlsx'])
+  assert.match(app.messages[0], /已导出 1 个机型/)
+  assert.match(app.messages[0], /跳过.*\[12345678\] M/)
+  assert.match(app.messages[0], /2 行/)
+})

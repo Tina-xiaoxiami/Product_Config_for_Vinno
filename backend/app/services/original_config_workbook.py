@@ -31,8 +31,8 @@ _NUMBER = re.compile(r"-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?", re.ASCII)
 
 async def export_original_workbook(
     db: AsyncSession, content: bytes, filename: str, model_ids: set[int],
-) -> tuple[bytes, int]:
-    """Use the import parser and identities, then change only matched cell values."""
+) -> tuple[bytes, int, set[int]] | None:
+    """Return workbook, unmatched row count and matched IDs, or None for no selected columns."""
     validate_office_package(content, ".xlsx")
     workbook = load_config_workbook(content, filename)
     if METADATA_SHEET in workbook.sheetnames:
@@ -58,8 +58,8 @@ async def export_original_workbook(
             if model.id in model_columns:
                 raise ValueError(f"原工作簿机型「{model.name}」出现多次")
             model_columns[model.id] = column.field_columns
-    if set(model_columns) != model_ids:
-        raise ValueError(f"原工作簿「{filename}」缺少部分选中机型，无法生成完整回导文件")
+    if not model_columns:
+        return None
 
     parsed_rows = parse_config_rows(sheet)
     rows = await _match_rows(db, parsed_rows)
@@ -107,7 +107,8 @@ async def export_original_workbook(
                 if value is not None and ILLEGAL_CHARACTERS_RE.search(value):
                     raise ValueError(f"配置单元格 {original.coordinate} 含有 Excel 不支持的字符")
                 updates[row_number][column] = (value, original.data_type if original.value is not None else None)
-    return _patch_workbook(content, sheet.title, updates, removed_columns), len(parsed_rows) - len(rows)
+    output = _patch_workbook(content, sheet.title, updates, removed_columns)
+    return output, len(parsed_rows) - len(rows), set(model_columns)
 
 
 def _row_key(ipn, category, row, name, v_code):
