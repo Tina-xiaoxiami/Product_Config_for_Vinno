@@ -5222,11 +5222,30 @@ onActivated(async () => {
 .draft-exclude-models {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  box-sizing: border-box;
+  min-height: 36px;
+  margin-inline-start: 16px;
+  padding: 5px 12px;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  border: 1px solid rgba(255, 255, 255, .65);
+  border-radius: 6px;
+  background: rgba(28, 24, 100, .25);
   cursor: pointer;
   white-space: nowrap;
+  user-select: none;
 }
-.draft-exclude-models input { margin: 0; cursor: pointer; }
+.draft-exclude-models input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: #245bd3;
+  cursor: pointer;
+}
+.draft-exclude-models:hover { background: rgba(28, 24, 100, .4); }
+.draft-exclude-models:has(input:checked) { background: white; color: #3349ab; }
+.draft-exclude-models:focus-within { outline: 2px solid white; outline-offset: 2px; }
 
 .draft-info strong {
   font-size: 14px;

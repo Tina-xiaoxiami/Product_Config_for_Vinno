@@ -98,7 +98,25 @@ for (const hasExistingChanges of [true, false]) {
     const grid = page.locator('.config-table-card')
     const checkbox = bar.getByRole('checkbox', {name: /排除新增机型/})
     await expect(grid.getByText('OnlyNew', {exact: true}).first()).toBeVisible()
-    await checkbox.check()
+    const control = bar.locator('.draft-exclude-models')
+    await expect(bar).not.toHaveClass(/enter-active/)
+    for (const [width, zoom] of [[1600, 1], [1600, 0.8], [900, 1]]) {
+      await page.setViewportSize({width, height: 850})
+      await page.evaluate(scale => { document.body.style.zoom = String(scale) }, zoom)
+      await control.click({trial: true})
+      const box = await control.boundingBox()
+      const tags = bar.locator('.draft-info > .clickable-tag')
+      const previous = await tags.last().boundingBox()
+      expect(box.height).toBeGreaterThanOrEqual(Math.floor(36 * zoom))
+      expect((await checkbox.boundingBox()).width).toBeGreaterThanOrEqual(Math.floor(18 * zoom))
+      expect(box.x + box.width).toBeLessThanOrEqual(width)
+      if (box.y < previous.y + previous.height) {
+        expect(box.x - previous.x - previous.width).toBeGreaterThanOrEqual(Math.floor(24 * zoom))
+      }
+    }
+    // The padded edge should toggle the checkbox without touching the adjacent tag.
+    await control.click({position: {x: 5, y: 18}})
+    await expect(checkbox).toBeChecked()
     await expect(bar.getByText('全部草稿 ' + (hasExistingChanges ? 2 : 0))).toBeVisible()
     await expect(grid.getByText('OnlyNew', {exact: true})).toHaveCount(0)
     await expect(grid.getByText('Unchanged', {exact: true})).toHaveCount(0)
