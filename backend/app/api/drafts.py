@@ -228,6 +228,7 @@ async def get_current_draft_batch(
     DRAFT_LIMIT = 5000
     all_drafts = await _drafts_for_batch(db, batch.id)
     counts = _draft_counts(all_drafts)
+    imported_ids = sorted(await imported_model_ids(db, batch.id))
     drafts = all_drafts[:DRAFT_LIMIT]
 
     # 批量查询配置项名称
@@ -257,7 +258,8 @@ async def get_current_draft_batch(
             "series_id": batch.series_id,
             "status": batch.status,
             "total_count": counts["total"],
-            "imported_model_count": len(await imported_model_ids(db, batch.id)),
+            "imported_model_count": len(imported_ids),
+            "imported_model_ids": imported_ids,
             "create_count": counts["create"],
             "update_count": counts["update"],
             "delete_count": counts["delete"],
