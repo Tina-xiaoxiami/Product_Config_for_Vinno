@@ -28,7 +28,9 @@ def _value_payload(value: ConfigValue) -> dict:
     return {field: getattr(value, field) for field in VALUE_FIELDS}
 
 
-async def build_series_snapshot(db: AsyncSession, series_id: int, *, include_probes=True) -> dict:
+async def build_series_snapshot(
+    db: AsyncSession, series_id: int, *, include_probes=True, exclude_model_ids: set[int] | None = None,
+) -> dict:
     """Build a canonical snapshot without pulling in another series' items."""
     models = list(
         (
@@ -41,6 +43,8 @@ async def build_series_snapshot(db: AsyncSession, series_id: int, *, include_pro
         .scalars()
         .all()
     )
+    if exclude_model_ids:
+        models = [model for model in models if model.id not in exclude_model_ids]
     model_ids = [model.id for model in models]
     identities = await model_identity_metadata(db, model_ids)
 

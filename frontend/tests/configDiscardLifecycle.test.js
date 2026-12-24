@@ -16,7 +16,7 @@ function discardApp(overrides={}) {
     getCurrentDraftBatch:async id=>{reads.push(id);return{exists:true,batch:{id:`b${id}`,series_id:id,status:'draft',total_count:2}}},
     batchDiscardDrafts:async params=>{posts.push({batch_ids:[...params.batch_ids]});return{discarded_count:params.batch_ids.length,results:params.batch_ids.map(id=>({batch_id:id,series_id:Number(id.slice(1)),success:true,message:'数据已回滚'}))}},
     discardDraftBatch:async id=>{directDeletes.push(id)},
-    loadData:async()=>{reloads.push('data');return true},initDraft:async()=>{reloads.push('draft');return true},
+    loadModels:async()=>{reloads.push('models');return true},
     ElMessageBox:{confirm:async(text)=>{confirmations.push(text)}},
     ElMessage:Object.fromEntries(['info','success','warning','error'].map(type=>[type,message=>messages.push({type,message})])),console:{error(){}},...overrides
   }
@@ -83,7 +83,7 @@ test('partial results are mapped by frozen batch IDs, refreshed, and retry exclu
   await app.handleDiscardDraft()
   assert.deepEqual(app.batchSubmitResultDialog.results.map(row=>row.success),[true,false])
   assert.equal(app.batchSubmitResultDialog.results[1].message,'版本已改变')
-  assert.deepEqual(app.reloads,['data','draft'])
+  assert.deepEqual(app.reloads,['models'])
   await app.retryDiscardDrafts()
   assert.deepEqual(app.posts,[{batch_ids:['b1','b2']},{batch_ids:['b2']}])
   assert.deepEqual(app.reads,[1,2,2]);assert.ok(app.batchSubmitResultDialog.results.every(row=>row.success))
@@ -93,7 +93,7 @@ test('missing response entries never infer success from discarded_count and pres
   await app.handleBatchDiscardDrafts()
   assert.deepEqual(app.batchSubmitResultDialog.results.map(row=>row.success),[true,false])
   assert.match(app.batchSubmitResultDialog.results[1].message,/未返回|未确认/)
-  assert.deepEqual(app.reloads,['data','draft'])
+  assert.deepEqual(app.reloads,['models'])
 })
 test('retry refuses a replacement nonempty batch instead of discarding new changes',async()=>{
   let changed=false
@@ -114,14 +114,14 @@ for(const cancellation of ['cancel','close']) {
 }
 test('operation stays locked during refresh and refresh failure preserves per-series success without repeating writes',async()=>{
   const refreshing=deferred();let attempt=0
-  const app=discardApp({loadData:async()=>{attempt++;app.reloads.push('data');if(attempt===1)return refreshing.promise;return true}})
+  const app=discardApp({loadModels:async()=>{attempt++;app.reloads.push('models');if(attempt===1)return refreshing.promise;return true}})
   const pending=app.handleDiscardDraft();await new Promise(resolve=>setImmediate(resolve))
   assert.equal(app.discardSubmitting.value,true);assert.equal(app.reviewInteractionLocked.value,true)
   await app.handleBatchDiscardDrafts();assert.equal(app.posts.length,1)
   refreshing.resolve(false);await pending
   assert.ok(app.batchSubmitResultDialog.results.every(row=>row.success));assert.match(app.batchSubmitResultDialog.error,/刷新/)
   await app.retryDiscardDrafts();assert.equal(app.posts.length,1);assert.equal(app.batchSubmitResultDialog.error,'')
-  assert.deepEqual(app.reloads,['data','data','draft'])
+  assert.deepEqual(app.reloads,['models','models'])
 })
 test('result dialog reuses series result table with distinct discard labels and retry/close guards',()=>{
   const start=source.indexOf('<!-- 批量提交结果 -->'),template=source.slice(start,source.indexOf('</el-dialog>',start))
@@ -137,16 +137,26 @@ for(const absent of [true,false]) {
       const app=discardApp({
         getCurrentDraftBatch:async id=>{app.reads.push(id);return retry&&id===2?(absent?{exists:false}:{exists:true,batch:{id:'b2',series_id:2,status:'draft',total_count:0}}):{exists:true,batch:{id:`b${id}`,series_id:id,status:'draft',total_count:2}}},
         batchDiscardDrafts:async params=>{app.posts.push(params);return{discarded_count:1,results:[{batch_id:'b1',series_id:1,success:true,message:'已撤销'},{batch_id:'b2',series_id:2,success:false,message:'结果未确认'}]}},
-        loadData:async()=>{app.reloads.push('data');attempt++;return attempt===1?false:refreshSucceeds}
+        loadModels:async()=>{app.reloads.push('models');attempt++;return attempt===1?false:refreshSucceeds}
       })
       await app.handleDiscardDraft();assert.match(app.batchSubmitResultDialog.error,/刷新/)
       retry=true;await app.retryDiscardDrafts()
       assert.equal(app.posts.length,1);assert.deepEqual(app.reads,[1,2,2])
       assert.ok(app.batchSubmitResultDialog.results.every(row=>row.success))
-      assert.deepEqual(app.reloads,refreshSucceeds?['data','data','draft']:['data','data'])
+      assert.deepEqual(app.reloads,['models','models'])
       if(refreshSucceeds)assert.equal(app.batchSubmitResultDialog.error,'')
       else assert.match(app.batchSubmitResultDialog.error,/刷新/)
       assert.equal(app.discardSubmitting.value,false)
     })
   }
 }
+
+test('a new model with no changed cells can be withdrawn and reloads the catalog',async()=>{
+  const app=discardApp({getCurrentDraftBatch:async id=>({exists:true,batch:{
+    id:`b${id}`,series_id:id,status:'draft',total_count:0,imported_model_count:id===1?1:0
+  }})})
+  await app.handleBatchDiscardDrafts()
+  assert.deepEqual(app.posts,[{batch_ids:['b1']}])
+  assert.match(app.confirmations[0],/新增.*机型/)
+  assert.deepEqual(app.reloads,['models'])
+})

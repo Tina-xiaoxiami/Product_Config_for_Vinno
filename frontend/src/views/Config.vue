@@ -4273,8 +4273,8 @@ const runDraftDiscard = async (retryScope = null) => {
   }
   const refreshDiscardData = async () => {
     try {
-      if (await loadData() === false) throw new Error('配置加载失败')
-      if (await initDraft() === false) throw new Error('草稿加载失败')
+      // Reload the catalog first so withdrawn models drop out of both the picker and the grid.
+      if (!await loadModels()) throw new Error('机型和配置加载失败')
       batchSubmitResultDialog.error = ''
     } catch (error) {
       batchSubmitResultDialog.error = '撤销结果已保留，但配置刷新失败，请重试刷新。'
@@ -4293,7 +4293,7 @@ const runDraftDiscard = async (retryScope = null) => {
         if (response?.exists !== true || typeof batch?.id !== 'string' || !batch.id ||
             batch.series_id !== target.seriesId || batch.status !== 'draft' ||
             !Number.isFinite(batch.total_count) || batch.total_count < 0) throw new Error('草稿批次信息不完整')
-        if (batch.total_count === 0) return { ...target, success: true, skipped: true, changes: 0, message: '无变更' }
+        if (batch.total_count === 0 && !(batch.imported_model_count > 0)) return { ...target, success: true, skipped: true, changes: 0, message: '无变更' }
         const previousBatchId = scope.batchIds.get(target.seriesId)
         if (previousBatchId && previousBatchId !== batch.id) throw new Error('草稿批次已变化，请关闭结果后重新核验')
         scope.batchIds.set(target.seriesId, batch.id)
@@ -4316,7 +4316,7 @@ const runDraftDiscard = async (retryScope = null) => {
       return
     }
     await ElMessageBox.confirm(
-      `确认撤销以下系列的全部草稿？包含筛选之外的行、其他页、未选机型和隐藏字段，数据将回滚到最近一次提交版本。\n${targets.map(target => `${target.seriesName}（${target.changes}条变更记录）`).join('、')}`,
+      `确认撤销以下系列的全部草稿？包含筛选之外的行、其他页、未选机型和隐藏字段，数据将回滚到最近一次提交版本。本批导入新增且未发布、未被引用的机型也将移除。\n${targets.map(target => `${target.seriesName}（${target.changes}条变更记录）`).join('、')}`,
       '撤销草稿', { confirmButtonText: '确认撤销', cancelButtonText: '取消', type: 'warning' }
     )
     let results

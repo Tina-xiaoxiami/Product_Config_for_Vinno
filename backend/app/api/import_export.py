@@ -37,6 +37,7 @@ from datetime import datetime
 from urllib.parse import quote
 
 from app.database import get_db
+from app.models.draft import DraftImportedModel
 from app.models import (
     ProductSeries, ProductModel, ConfigItem, ConfigValue,
     DraftBatch, ConfigDraft, ImportHistory, ConfigVersion
@@ -334,6 +335,7 @@ async def _execute_import(
 
             # 解析产品型号和第3行字段标签，非连续系列范围保持独立。
             models = []
+            created_model_ids = set()
             model_fields = {}
             model_allows_pair_delete = {}
             for model_columns in parsed_models:
@@ -367,6 +369,7 @@ async def _execute_import(
                             model_columns.start,
                             model_columns.end,
                             len(models),
+                            created_ids=created_model_ids,
                             source_only=(
                                 current_series_name, parse_model_header(model_columns.raw_header)[0]
                             ) in source_only,
@@ -882,7 +885,7 @@ async def _execute_import(
                 ).order_by(DraftBatch.created_at.desc()).limit(1)
             )
             draft_batch = draft_result.scalar_one_or_none()
-            if need_draft or draft_batch is not None:
+            if need_draft or created_model_ids or draft_batch is not None:
 
                 if not draft_batch:
                     draft_batch = DraftBatch(
@@ -1275,6 +1278,12 @@ async def _execute_import(
                     draft_batch.create_count = c
                     draft_batch.update_count = u
                     draft_batch.delete_count = d
+
+                if created_model_ids:
+                    db.add_all(
+                        DraftImportedModel(batch_id=draft_batch.id, model_id=model_id)
+                        for model_id in created_model_ids
+                    )
 
             all_touched_pairs.update(touched_pair_ids)
 
