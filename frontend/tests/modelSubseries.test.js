@@ -270,3 +270,35 @@ test('group headings are always available without searching', () => {
  assert.doesNotMatch(source,/group\.searchOnly/)
  assert.ok(!source.includes(':aria-disabled="!!modelFilterText.trim()"'))
 })
+
+test('model picker batches shortcut and manual edits, skips unchanged closes and supports closed tag removal', () => {
+ const selectedModels=ref([1]),tempSelectedModels=ref([]),currentPage=ref(3)
+ const ctx={selectedModels,tempSelectedModels,currentPage,loadModelCombinations(){},
+  allModelsMap:ref(new Map([[1,{}],[2,{}],[3,{}]])),modelFilterText:ref('A'),matchingSelectableModelIds:ref([2,3])}
+ const code=source.slice(source.indexOf('let modelDropdownOpen ='),source.indexOf('const prevSelectedSeries ='))
+ const picker=new Function(...Object.keys(ctx),code+';return {onModelDropdownVisibleChange,applyModelSelection,selectAllModels,clearAllModels,invertModelSelection,selectMatchingModels}')(...Object.values(ctx))
+ let updates=0
+ watch(selectedModels,()=>updates++,{flush:'sync'})
+ picker.onModelDropdownVisibleChange(true)
+ picker.selectAllModels()
+ picker.invertModelSelection()
+ picker.selectMatchingModels()
+ picker.applyModelSelection()
+ assert.deepEqual(tempSelectedModels.value,[2,3])
+ assert.equal(updates,0)
+ assert.equal(currentPage.value,3)
+ picker.onModelDropdownVisibleChange(false)
+ assert.deepEqual(selectedModels.value,[2,3])
+ assert.equal(updates,1)
+ assert.equal(currentPage.value,1)
+ currentPage.value=4
+ picker.onModelDropdownVisibleChange(true)
+ picker.clearAllModels()
+ picker.selectMatchingModels()
+ picker.onModelDropdownVisibleChange(false)
+ assert.equal(updates,1)
+ assert.equal(currentPage.value,4)
+ tempSelectedModels.value=[2]
+ picker.applyModelSelection()
+ assert.deepEqual(selectedModels.value,[2])
+})
