@@ -19,14 +19,24 @@
             <template #default="{ data }">
               <span class="group-node" :class="{ 'group-combination': data.children }">
                 <el-icon class="group-node-icon"><component :is="data.children ? Collection : data.key === 'all' ? Grid : Folder" /></el-icon>
-                <span class="group-node-label">{{ data.label }}</span>
+                <InlineGroupName v-if="isNamedGroup(data)" :name="data.label" :kind="data.children ? '组合' : '子系列'"
+                  :disabled="busy" :save="name => changeGroup(data, { name })" />
+                <span v-else class="group-node-label">{{ data.label }}</span>
                 <small class="group-count">{{ data.ids.length }}</small>
               </span>
             </template>
           </el-tree>
         </aside>
         <section class="model-results">
-          <div class="model-toolbar"><div class="model-result-heading"><span>{{ currentGroup?.label || '全部型号' }}</span><span class="model-result-count">{{ total }} 个型号</span></div><el-input v-model="search" class="model-search" clearable placeholder="搜索型号 / 描述" aria-label="搜索型号" /><el-checkbox v-model="showDisabled" size="small" @change="loadData">显示已停用</el-checkbox><TableColumnSettings :model-value="columnLayout" :defaults="MODEL_TABLE_COLUMNS" @update:model-value="applyColumnLayout" /></div>
+          <div class="model-toolbar"><div class="model-result-heading"><span>{{ currentGroup?.label || '全部型号' }}</span><span class="model-result-count">{{ total }} 个型号</span></div>
+          <template v-if="isNamedGroup(currentGroup) && !currentGroup.children">
+            <el-select v-model="adding" multiple filterable collapse-tags collapse-tags-tooltip :reserve-keyword="false"
+              aria-label="添加已有机型" placeholder="＋ 添加已有机型" :disabled="busy" style="width: 190px" no-data-text="暂无可添加机型">
+              <el-option v-for="item in candidates" :key="item.id" :value="item.id" :label="item.label" />
+            </el-select>
+            <el-button v-if="adding.length" class="add-members" type="primary" :disabled="busy" @click="changeGroup(currentGroup, { ids: adding })">添加 ({{ adding.length }})</el-button>
+          </template>
+          <el-input v-model="search" class="model-search" clearable placeholder="搜索型号 / 描述" aria-label="搜索型号" /><el-checkbox v-model="showDisabled" size="small" @change="loadData">显示已停用</el-checkbox><TableColumnSettings :model-value="columnLayout" :defaults="MODEL_TABLE_COLUMNS" @update:model-value="applyColumnLayout" /></div>
       <div class="model-table-area">
       <el-table :key="columnStructureKey" @dragover.prevent="rowDragOver" @drop.prevent="dropModelRow" :row-class-name="({ row }) => String(row.id) === dragOverId ? 'model-drop-target' : ''" @header-dragend="resizeColumn" ref="tableRef" :data="tableData" border stripe v-loading="loading" row-key="id" height="100%" size="small">
         <el-table-column width="36" fixed="left" class-name="model-drag-column">
@@ -34,8 +44,11 @@
         </el-table-column>
         <el-table-column v-for="column in displayedColumns" :key="column.key" :prop="column.key" :label="column.label" :width="column.width" :min-width="30" :fixed="column.fixed ? 'left' : false" show-overflow-tooltip>
           <template #default="{ row }">
-            <span v-if="column.key === 'series_id'">{{ seriesList.find(series => series.id === row.series_id)?.name || row.series_id }}</span>
-            <div v-else-if="column.key === 'sub_series'" class="registration-mappings"><el-tag v-for="name in row.sub_series" :key="name" size="small" effect="plain">{{ name }}</el-tag><el-select v-if="!row.sub_series?.length" :model-value="null" filterable allow-create default-first-option :disabled="assigningSubseries !== null || loading" :loading="assigningSubseries === row.id" placeholder="选择或输入新子系列" :aria-label="'为 ' + row.name + ' 添加子系列'" style="width: 100%; min-width: 140px" @change="name => assignSubseries(row, name)">
+            <InlineGroupName v-if="column.key === 'series_id'" :key="row.series_id" kind="系列"
+              :name="seriesFor(row) || String(row.series_id)" :disabled="busy || !seriesFor(row)" :save="name => renameSeries(row, name)" />
+            <ModelMembershipSelect v-else-if="column.key === 'sub_series' && row.sub_series?.length"
+              :row="row" :series="seriesFor(row)" :groups="sharedGroups.groups" :disabled="busy" @save="values => changeMembership(row, values)" />
+            <div v-else-if="column.key === 'sub_series'" class="registration-mappings"><el-select v-if="!row.sub_series?.length" :model-value="null" filterable allow-create default-first-option :disabled="assigningSubseries !== null || loading" :loading="assigningSubseries === row.id" placeholder="选择或输入新子系列" :aria-label="'为 ' + row.name + ' 添加子系列'" style="width: 100%; min-width: 140px" @change="name => assignSubseries(row, name)">
               <el-option v-for="group in sharedGroups.groups || []" :key="group.name" :value="group.name" :label="group.name" :disabled="!modelFitsSubseries(group, seriesList.find(series => series.id === row.series_id)?.name)" />
             </el-select></div>
             <template v-else-if="column.key === 'registration_packages'">
@@ -124,7 +137,10 @@
 import { ref, reactive, computed, onMounted, onUnmounted, onActivated, onDeactivated, watch, nextTick } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Collection, Grid, Folder, InfoFilled } from '@element-plus/icons-vue'
-import { getSeriesList, createSeries, getModels, getSubseries, saveSubseries, createModel, updateModel, setModelEnabled } from '../api/data'
+import InlineGroupName from '../components/InlineGroupName.vue'
+import ModelMembershipSelect from '../components/ModelMembershipSelect.vue'
+import { groupChange } from '../utils/inlineModelGroups'
+import { updateSeries, getSeriesList, createSeries, getModels, getSubseries, saveSubseries, createModel, updateModel, setModelEnabled } from '../api/data'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import SubseriesEditor from '../components/SubseriesEditor.vue'
 import TableColumnSettings from '../components/TableColumnSettings.vue'
@@ -215,6 +231,65 @@ const applyGroupDisplay = hidden => {
   if (!currentGroup.value) selectedGroup.value = 'all'
 }
 const currentGroup = computed(() => groupNodes.value.flatMap(node => [node, ...(node.children || [])]).find(node => node.key === selectedGroup.value))
+const isNamedGroup = node => node && !['all', 'ungrouped'].includes(node.key)
+const busy = computed(() => loading.value || assigningSubseries.value !== null)
+const seriesFor = row => seriesList.value.find(item => item.id === row.series_id)?.name
+const adding = ref([])
+watch(selectedGroup, () => { adding.value = [] })
+const candidates = computed(() => {
+  const target = sharedGroups.value.groups?.find(group => group.name === currentGroup.value?.label)
+  if (!target) return []
+  return catalog.value.filter(row => !target.model_ids.includes(row.id) && modelFitsSubseries(target, seriesFor(row)))
+    .map(row => ({ id: row.id, label: row.name + '（' + seriesFor(row) + ' · ' + (row.source_uuid || row.id) + '）' }))
+})
+async function saveInline(action) {
+  if (busy.value) return false
+  assigningSubseries.value = 'inline'
+  try {
+    await action()
+    ElMessage.success('已保存')
+    return true
+  } catch (error) {
+    ElMessage.error(error.response?.data?.detail || error.message || '保存失败')
+    return false
+  } finally { assigningSubseries.value = null }
+}
+function applyGroups(data) {
+  sharedGroups.value = data
+  catalog.value = [...applySharedMemberships(new Map(catalog.value.map(row => [row.id, row])), data.groups).values()]
+  currentPage.value = Math.min(currentPage.value, Math.max(1, Math.ceil(total.value / pageSize.value)))
+}
+const changeMembership = (row, values) => saveInline(async () => {
+  const payload = editModelSubseriesPayload(sharedGroups.value, row.id, row.sub_series, values)
+  if (payload) applyGroups(await saveSubseries(payload))
+})
+const changeGroup = (node, change) => saveInline(async () => {
+  const saved = await saveSubseries(groupChange(sharedGroups.value, node, change))
+  if (change.ids) adding.value = []
+  if (change.name) preserveGroupKeys(saved)
+  applyGroups(saved)
+})
+// Renaming keeps the order of definitions and memberships, including repeated children.
+function preserveGroupKeys(saved) {
+  const keys = data => buildManagementGroups(catalog.value, data)
+    .flatMap(node => [node, ...(node.children || [])]).map(node => node.key)
+  const before = keys(sharedGroups.value)
+  const after = keys(saved)
+  if (before.length !== after.length) return
+  const renamed = new Map(before.map((key, index) => [key, after[index]]))
+  selectedGroup.value = renamed.get(selectedGroup.value) || 'all'
+  for (const [items, key] of [[hiddenGroupKeys, groupDisplayKey], [savedGroupOrder, groupOrderKey]]) {
+    items.value = items.value.map(item => renamed.get(item) || item)
+    savePersonalList(columnStorage, key, items.value, message => ElMessage.warning(message))
+  }
+}
+const renameSeries = (row, name) => saveInline(async () => {
+  const previous_name = seriesFor(row)
+  await updateSeries(row.series_id, { name, previous_name })
+  preserveGroupKeys({ ...sharedGroups.value, groups: sharedGroups.value.groups.map(group =>
+    group.series === previous_name ? { ...group, series: name } : group) })
+  await loadSeries()
+})
 const filteredModels = computed(() => {
   const ids = new Set(currentGroup.value?.ids || [])
   const query = search.value.trim().toLocaleLowerCase()
@@ -498,9 +573,9 @@ onDeactivated(() => { clearModelDrag(); pageActive = false; editorRequest.invali
 .group-navigation :deep(.el-tree-node.is-current > .el-tree-node__content) .group-count { background: var(--el-color-primary-light-8); }
 .model-results { min-width: 0; min-height: 0; flex: 1; display: flex; flex-direction: column; }
 .model-table-area { flex: 1; min-height: 180px; }
-.model-toolbar { display: flex; gap: 16px; min-height: 32px; flex-shrink: 0; margin-bottom: 12px; align-items: center; font-size: 13px; }
+.model-toolbar { display: flex; flex-wrap: wrap; gap: 8px; min-height: 32px; flex-shrink: 0; margin-bottom: 12px; align-items: center; font-size: 13px; }
 .model-search { width: 320px; max-width: 45%; }
-.model-toolbar > .el-button { margin-left: auto; }
+.model-toolbar > .el-button:not(.add-members) { margin-left: auto; }
 .model-result-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; color: var(--el-text-color-primary); font-weight: 500; }
 .model-result-count { color: var(--el-text-color-secondary); font-size: 12px; font-weight: 400; }
 @media (max-width: 900px) { .model-workspace { flex-direction: column; } .group-navigation { width: 100%; max-height: 220px; flex-shrink: 0; } .group-navigation :deep(.el-tree) { max-height: 160px; } .model-toolbar { flex-wrap: wrap; } .model-search { flex: 1; min-width: 150px; max-width: 100%; } .card-header { flex-wrap: wrap; gap: 12px; } .header-actions { flex-wrap: wrap; } .model-results { width: 100%; } }
