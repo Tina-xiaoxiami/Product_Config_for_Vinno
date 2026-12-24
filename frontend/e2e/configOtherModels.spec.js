@@ -45,7 +45,23 @@ test('unclassified models are visible without searching across both markets', as
   await expect(first).toBeVisible()
   await expect(second).toBeHidden()
   await expect(diff).toBeHidden()
+  await page.evaluate(() => {
+    window.sawModelProgress = new Promise(resolve => {
+      function checkFrame() {
+        const text = document.querySelector('.config-table-card .el-loading-text')
+        if (text?.innerText === '正在更新机型配置…' && text.getBoundingClientRect().height > 0) {
+          const popup = document.querySelector('.el-popper.model-select-dropdown')
+          resolve(!popup || !popup.getClientRects().length || getComputedStyle(popup).visibility === 'hidden')
+        } else if (document.querySelector('.toolbar').innerText.includes('仅差异项')) {
+          resolve(false)
+        } else requestAnimationFrame(checkFrame)
+      }
+      requestAnimationFrame(checkFrame)
+    })
+  })
   await page.locator('.toolbar-card').click({ position: { x: 5, y: 5 } })
   await expect(menu).toBeHidden()
   await expect(diff).toBeVisible()
+  expect(await page.evaluate(() => window.sawModelProgress)).toBe(true)
+  await expect(page.getByText('正在更新机型配置…')).toBeHidden()
 })

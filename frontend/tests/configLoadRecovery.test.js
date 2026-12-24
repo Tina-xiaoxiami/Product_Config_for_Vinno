@@ -34,7 +34,7 @@ test('model and draft failures expose a persistent recovery message instead of i
   assert.equal(await drafts.loadModels(),false)
   assert.match(drafts.configLoadError.value,/草稿/)
   const code=source.match(/const configLoading = computed\(\(\) => \([\s\S]*?\)\)/)[0]
-  const ctx={loading:models.loading,applyingModelGroup:models.applyingModelGroup,selectedSeries:models.selectedSeries,configReady:models.configReady,configLoadError:models.configLoadError,computed:fn=>({get value(){return fn()}})}
+  const ctx={applyingModelSelection:ref(false),loading:models.loading,applyingModelGroup:models.applyingModelGroup,selectedSeries:models.selectedSeries,configReady:models.configReady,configLoadError:models.configLoadError,computed:fn=>({get value(){return fn()}})}
   const spinner=new Function(...Object.keys(ctx),`${code};return configLoading`)(...Object.values(ctx))
   assert.equal(spinner.value,false)
 })

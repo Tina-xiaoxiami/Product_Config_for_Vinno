@@ -3,7 +3,7 @@
   <div ref="configPageRef" class="config-page compact-view">
     <!-- 工具栏 -->
     <el-card class="toolbar-card" shadow="never">
-      <div class="toolbar" :inert="applyingModelGroup || reviewInteractionLocked">
+      <div class="toolbar" :inert="applyingModelGroup || applyingModelSelection || reviewInteractionLocked">
         <div class="left">
           <div class="select-all-wrapper" :class="{ 'hide-tags': selectedSeries.length === seriesList.length && seriesList.length > 0 }">
             <el-select v-model="selectedSeries" :disabled="applyingModelGroup" placeholder="选择产品系列（可多选）" @visible-change="onSeriesDropdownVisibleChange" multiple collapse-tags collapse-tags-tooltip style="width: 200px">
@@ -27,7 +27,7 @@
             collapse-tags-tooltip
             placeholder="选择产品型号（可多选）"
             style="width: 170px"
-            popper-class="model-select-dropdown"
+            popper-class="model-select-dropdown config-model-picker"
             @visible-change="onModelDropdownVisibleChange"
             @change="applyModelSelection"
             @keydown.capture="expandModelGroupsForKeyboard"
@@ -424,6 +424,9 @@
         stripe
         :height="tableMaxHeight"
         v-loading="configLoading"
+        :aria-busy="configLoading"
+        :element-loading-text="applyingModelSelection ? '正在更新机型配置…' : null"
+        :class="{ 'updating-models': applyingModelSelection }"
         @selection-change="handleSelectionChange"
         @header-dragend="onConfigDragEnd"
         @mouseup="onConfigMouseUp"
@@ -1645,7 +1648,9 @@ const tempSelectedModels = ref([])  // 机型下拉临时选择，收起时才�
 const savedModelGroups = ref([])
 const modelGroupsPopover = ref(null)
 const applyingModelGroup = ref(false)
+const applyingModelSelection = ref(false)
 const configLoading = computed(() => (
+  applyingModelSelection.value ||
   loading.value ||
   applyingModelGroup.value ||
   (selectedSeries.value.length > 0 && !configReady.value && !configLoadError.value)
@@ -2570,12 +2575,27 @@ const clearAllSeries = () => {
 
 // 下拉内只改临时勾选，收起后一次性更新表格。关闭时删除标签仍即时生效。
 let modelDropdownOpen = false
-const applyModelSelection = () => {
-  if (modelDropdownOpen) return
+// 等浏览器画出已收起的下拉框和加载提示，再开始重建表格列。
+const afterModelPaint = () => new Promise(resolve => {
+  requestAnimationFrame(() => requestAnimationFrame(resolve))
+})
+const applyModelSelection = async () => {
+  if (modelDropdownOpen || applyingModelSelection.value) return
+  const previous = selectedModels.value
   const next = new Set(tempSelectedModels.value)
-  if (next.size === selectedModels.value.length && selectedModels.value.every(id => next.has(id))) return
-  selectedModels.value = [...next]
-  currentPage.value = 1
+  if (next.size === previous.length && previous.every(id => next.has(id))) return
+  applyingModelSelection.value = true
+  try {
+    await nextTick()
+    await afterModelPaint()
+    if (selectedModels.value !== previous || !configReady.value || !configPageRef.value) return
+    selectedModels.value = [...next]
+    currentPage.value = 1
+    await nextTick()
+    await afterModelPaint()
+  } finally {
+    applyingModelSelection.value = false
+  }
 }
 
 const onModelDropdownVisibleChange = (visible) => {
@@ -2584,7 +2604,7 @@ const onModelDropdownVisibleChange = (visible) => {
     tempSelectedModels.value = [...selectedModels.value]
     loadModelCombinations()
   } else {
-    applyModelSelection()
+    return applyModelSelection()
   }
 }
 
@@ -5024,6 +5044,14 @@ onActivated(async () => {
 </script>
 
 <style scoped>
+:global(.config-model-picker.el-zoom-in-top-leave-active) {
+  visibility: hidden;
+  transition: none;
+}
+.updating-models :deep(.el-loading-mask) {
+  opacity: 1;
+  transition: none;
+}
 .version-validation-error { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--el-color-danger); }
 .submission-result-message {
   white-space: pre-wrap;
