@@ -289,6 +289,18 @@ async def test_preview_keeps_noncontiguous_series_ranges_separate(db):
 
 
 @pytest.mark.asyncio
+async def test_import_reports_all_same_name_source_conflicts_before_writes(db):
+    workbook = _workbook([
+        ("China", f"M//{SOURCE_UUID}"), ("China", f"M//{OTHER_UUID}"),
+        ("China", f"N//{SOURCE_UUID}"), ("China", f"N//{OTHER_UUID}"),
+    ])
+    for operation in (preview_import, import_excel):
+        with pytest.raises(HTTPException, match="2 组同名机型.*F2、J2；N2、R2"):
+            await operation(_upload(workbook), db=db)
+    assert await db.scalar(select(func.count()).select_from(ProductSeries)) == 0
+
+
+@pytest.mark.asyncio
 async def test_preview_rejects_uuid_identity_conflict_without_writing(db):
     await _seed_config(db)
     workbook = _workbook([("China", f"M//{OTHER_UUID}")])
@@ -361,6 +373,81 @@ async def test_preview_and_import_reject_series_without_model_columns_before_wri
     assert await db.scalar(select(func.count()).select_from(ProductSeries)) == 0
     assert await db.scalar(select(func.count()).select_from(ProductModel)) == 0
     assert await db.scalar(select(func.count()).select_from(ConfigItem)) == 0
+
+
+@pytest.mark.asyncio
+async def test_multi_series_import_reuses_new_ipn_and_preserves_each_model_value(db):
+    workbook = _workbook(
+        [("Oversea", "M"), ("China", "M")],
+        values=["X", "X", "X", "DONE", "O", "O", "O", "DONE"],
+    )
+    await preview_import(_upload(workbook), db)
+    assert await db.scalar(select(func.count()).select_from(ConfigItem)) == 0
+
+    await import_excel(_upload(workbook), series_name=None, db=db)
+    item = (await db.scalars(select(ConfigItem).where(ConfigItem.ipn == "100"))).one()
+    await preview_import(_upload(workbook), db)
+    await import_excel(_upload(workbook), series_name=None, db=db)
+
+    values = await db.execute(
+        select(ProductSeries.name, ConfigValue.item_id, ConfigValue.current_config)
+        .select_from(ConfigValue)
+        .join(ProductModel, ConfigValue.model_id == ProductModel.id)
+        .join(ProductSeries, ProductModel.series_id == ProductSeries.id)
+    )
+    assert sorted(values.all()) == [("China", item.id, "O"), ("Oversea", item.id, "X")]
+    assert await db.scalar(select(func.count()).select_from(ConfigItem)) == 1
+
+
+@pytest.mark.asyncio
+async def test_full_import_never_guesses_omitted_duplicate_ipn_for_delete_draft(db):
+    await _seed_config(db, with_snapshot=True)
+    db.add(ConfigItem(id=2, category="Optional Features", row_index=6, ipn=" 100 "))
+    await db.commit()
+    workbook = _workbook([("China", "M")])
+    workbook.active["C5"] = "200"
+    for operation in (preview_import, import_excel):
+        with pytest.raises(HTTPException, match="IPN 100.*删除草稿"):
+            await operation(_upload(workbook), db=db)
+    assert await db.scalar(select(func.count()).select_from(ConfigDraft)) == 0
+    assert await db.scalar(select(func.count()).select_from(ConfigItem)) == 2
+
+
+@pytest.mark.asyncio
+async def test_legacy_split_ipn_targets_only_the_matching_series(db):
+    await _seed_config(db)
+    db.add_all([
+        ProductSeries(id=2, name="Oversea"),
+        ProductModel(id=2, series_id=2, name="M", sort_order=0),
+        ConfigItem(id=2, category="Optional Features", row_index=5, rd_name="Feature",
+                   v_code="V1", ipn="100", zh_desc="功能", en_desc="Feature"),
+        ConfigValue(item_id=2, model_id=2, current_config="OLD"),
+    ])
+    await db.commit()
+
+    async def check_rejected(workbook):
+        for operation in (preview_import, import_excel):
+            with pytest.raises(HTTPException, match="IPN 100.*无法安全导入"):
+                await operation(_upload(workbook), db=db)
+
+    await check_rejected(_workbook([("New", "M")]))
+    different = _workbook([("China", "M")])
+    different.active["B5"] = "V2"
+    await check_rejected(different)
+
+    workbook = _workbook(
+        [("Oversea", "M"), ("China", "M")],
+        values=["X", "X", "X", "DONE", "O", "O", "O", "DONE"],
+    )
+    await preview_import(_upload(workbook), db)
+    assert (await db.scalar(select(ConfigValue).where(ConfigValue.item_id == 2))).current_config == "OLD"
+    await import_excel(_upload(workbook), series_name=None, db=db)
+    values = await db.execute(select(ConfigValue.item_id, ConfigValue.model_id, ConfigValue.current_config))
+    assert sorted(values.all()) == [(1, 1, "O"), (2, 2, "X")]
+
+    db.add(ConfigValue(item_id=2, model_id=1, current_config="X"))
+    await db.commit()
+    await check_rejected(workbook)
 
 
 @pytest.mark.asyncio
