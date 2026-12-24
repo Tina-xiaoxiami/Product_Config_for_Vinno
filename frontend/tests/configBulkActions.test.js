@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { createRowDraftWriter } from '../src/utils/configDraftHelpers.js'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 const source = readFileSync(new URL('../src/views/Config.vue', import.meta.url), 'utf8')
@@ -8,6 +9,7 @@ function bulkApp(overrides = {}) {
   const rows = [1, 2].map(id => ({ id, rd_name: `行${id}`, model_values: { 10: { final_config: 'X', current_config: '', selection_config: '', rd_status: '未完成' }, 20: { final_config: '●', current_config: '', selection_config: '', rd_status: '未完成' } } }))
   const calls = []; const confirmations = []; const messages = []
   const context = {
+    createRowDraftWriter, refreshSaveFeedback() {},
     configReady: ref(true), loading: ref(false), configLoadError: ref(''), applyingModelGroup: ref(false), reviewInteractionLocked: ref(false), rdCompleteSubmitting: ref(false),
     draftBatchMap: ref(new Map([[5, 'A']])), selectedModels: ref([10,20]), tableData: ref(rows), filteredTableData: ref([rows[0]]),
     applyToAllDialog: { visible:false, saving:false, row:null, request:0, targets:[], retryTargets:null, modelIds:[], result:null },
@@ -159,4 +161,62 @@ test('a successful reload may hide frozen targets without invalidating their sav
   assert.deepEqual(fields,['final_config','current_config','selection_config','rd_status'])
   assert.deepEqual(app.applyToAllDialog.result,{success:4,failed:0,unchanged:0,stale:0})
   assert.equal(app.applyToAllDialog.visible,false)
+})
+
+test('row apply skips unchanged cells, separates batches and retries only failed targets', async () => {
+  const requests = []
+  let fail = true
+  const a = bulkApp({
+    selectedModels: ref([10, 20, 30, 40]),
+    captureDraftCellContext: (row, modelId, field) => ({
+      row, modelId, field, batchId: modelId === 40 ? 'B' : 'A'
+    }),
+    isDraftCellScopeCurrent: () => true,
+    createDraftRow: async payloads => {
+      requests.push(payloads)
+      if (fail && payloads[0].batchId === 'B') throw new Error('busy')
+      return payloads.map((_, i) => ({ draft_id: i + 1 }))
+    },
+    handleCellChange: async (row, modelId, field, value, old, context, write) => {
+      if (write) await write({ modelId, field, batchId: context.batchId })
+      row.model_values[modelId][field] = value
+      return true
+    }
+  })
+  const values = a.rows[0].model_values
+  values[30] = { ...values[20], current_config: 'O' }
+  values[40] = { ...values[20] }
+  a.handleApplyToAllModels('row')
+  await a.confirmApplyToAll()
+  assert.deepEqual(requests.map(group => group.map(c => c.modelId)), [[20, 30, 30], [40]])
+  assert.deepEqual(a.applyToAllDialog.result, {success: 3, failed: 1, unchanged: 8, stale: 0})
+  assert.deepEqual(a.applyToAllDialog.retryTargets.map(t => t.modelId), [40])
+  assert.equal(values[40].final_config, '●')
+  fail = false
+  await a.confirmApplyToAll()
+  assert.equal(a.applyToAllDialog.visible, false)
+  assert.equal(values[40].final_config, 'X')
+  assert.equal(requests.length, 2)
+})
+
+test('batched apply stops before the next series after a scope change', async () => {
+  const a = bulkApp({
+    selectedModels: ref([10, 20, 30]),
+    captureDraftCellContext: (row, modelId, field) => ({ row, modelId, field, batchId: modelId }),
+    isDraftCellScopeCurrent: () => true,
+    createDraftRow: async () => [],
+    handleCellChange: async () => { a.loading.value = true; return true }
+  })
+  a.rows[0].model_values[30] = { ...a.rows[0].model_values[20] }
+  a.handleApplyToAllModels('field')
+  await a.confirmApplyToAll()
+  assert.equal(a.applyToAllDialog.result.stale, 1)
+  assert.equal(a.applyToAllDialog.result.success, 1)
+  assert.equal(a.applyToAllDialog.visible, true)
+})
+
+test('an incomplete batch response never assigns a draft ID to the wrong cell', async () => {
+  const write = createRowDraftWriter(async () => [{ draft_id: 9 }])
+  const outcomes = await Promise.allSettled([write({ model_id: 1 }), write({ model_id: 2 })])
+  assert.deepEqual(outcomes.map(result => result.status), ['rejected', 'rejected'])
 })
